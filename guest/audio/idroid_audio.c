@@ -72,6 +72,13 @@ enum { kSpeaker, kActuator, kInput, kDeviceCount };  // the devices, as the arra
 #define kDefaultBufferFrames 512
 #define kMinVolumeDB (-96.0f)
 #define kMaxVolumeDB (0.0f)
+#else
+// The IO cycle's size, which iOS's SDK has no constants for (AudioHardware.h is macOS's):
+// 'fsiz' and 'fsz#', as macOS's headers give them.
+#define kAudioDevicePropertyBufferFrameSize 0x6673697A
+#define kAudioDevicePropertyBufferFrameSizeRange 0x66737A23
+#define kIOSMinBufferFrames 1024
+#define kMaxBufferFrames 4096
 #endif
 
 static os_log_t gLog;
@@ -518,6 +525,14 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyControlList: {
           static const AudioObjectID source = kObjSource;
           return put_array(&source, input && present, sizeof(AudioObjectID), inSize, outSize, out);
+        }
+        // The IO cycle: at least kIOSMinBufferFrames (21.3 ms), so that the audio server's
+        // cycles, each of which costs it many emulated calls, come half as often as at the
+        // ~10 ms it picks on its own.
+        case kAudioDevicePropertyBufferFrameSize: PUT(UInt32, kIOSMinBufferFrames);
+        case kAudioDevicePropertyBufferFrameSizeRange: {
+          static const AudioValueRange kRange = {(Float64)kIOSMinBufferFrames, (Float64)kMaxBufferFrames};
+          PUT(AudioValueRange, kRange);
         }
 #endif
         case kAudioDevicePropertyNominalSampleRate: PUT(Float64, kSampleRate);
