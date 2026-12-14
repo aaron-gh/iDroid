@@ -34,7 +34,7 @@ func TestApplyLocale(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := localeSettings{Locale: "en_US", Languages: []string{"en-US", "de-DE"}, Hour24: "yes", Dark: "yes",
-		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no",
+		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no", VoiceOver: "yes",
 		Keyboards: []string{"en_US", "de_DE"}}
 	if err := applyLocale(root, want); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestApplyLocale(t *testing.T) {
 		t.Fatalf("text size %#v", ui)
 	}
 	if ax := readDict(t, filepath.Join(prefs, "com.apple.Accessibility.plist")); ax["ReduceMotionEnabled"] != true ||
-		ax["EnhancedTextLegibilityEnabled"] != false {
+		ax["EnhancedTextLegibilityEnabled"] != false || ax["VoiceOverTouchEnabled"] != true {
 		t.Fatalf("accessibility %#v", ax)
 	}
 
@@ -82,7 +82,7 @@ func TestApplyLocale(t *testing.T) {
 
 func TestApplyLocaleRejects(t *testing.T) {
 	for _, s := range []localeSettings{{Locale: "en US"},
-		{Languages: []string{"en-US", "x;y"}}, {Hour24: "maybe"}, {TextSize: "huge"}, {BoldText: "1"}, {Keyboards: []string{"de-DE"}}} {
+		{Languages: []string{"en-US", "x;y"}}, {Hour24: "maybe"}, {TextSize: "huge"}, {BoldText: "1"}, {VoiceOver: "on"}, {Keyboards: []string{"de-DE"}}} {
 		if err := applyLocale(t.TempDir(), s); err == nil {
 			t.Errorf("%#v accepted", s)
 		}
