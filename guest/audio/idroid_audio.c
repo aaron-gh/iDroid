@@ -77,8 +77,7 @@ enum { kSpeaker, kActuator, kInput, kDeviceCount };  // the devices, as the arra
 // 'fsiz' and 'fsz#', as macOS's headers give them.
 #define kAudioDevicePropertyBufferFrameSize 0x6673697A
 #define kAudioDevicePropertyBufferFrameSizeRange 0x66737A23
-#define kIOSMinBufferFrames 1024
-#define kMaxBufferFrames 4096
+#define kIOSBufferFrames 256
 #endif
 
 static os_log_t gLog;
@@ -526,12 +525,14 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           static const AudioObjectID source = kObjSource;
           return put_array(&source, input && present, sizeof(AudioObjectID), inSize, outSize, out);
         }
-        // The IO cycle: at least kIOSMinBufferFrames (21.3 ms), so that the audio server's
-        // cycles, each of which costs it many emulated calls, come half as often as at the
-        // ~10 ms it picks on its own.
-        case kAudioDevicePropertyBufferFrameSize: PUT(UInt32, kIOSMinBufferFrames);
+        // The IO cycle: 256 frames and no other, as the speaker's virtual device asks. Left
+        // to itself audiomxd ran this device at 240 frames under a speaker DSP graph set up
+        // for 256, and the graph failed every block ('frm!' from CADSPGraphProcessPCMData),
+        // each failure a C++ exception unwound through dyld: half a processor while sound
+        // played.
+        case kAudioDevicePropertyBufferFrameSize: PUT(UInt32, kIOSBufferFrames);
         case kAudioDevicePropertyBufferFrameSizeRange: {
-          static const AudioValueRange kRange = {(Float64)kIOSMinBufferFrames, (Float64)kMaxBufferFrames};
+          static const AudioValueRange kRange = {(Float64)kIOSBufferFrames, (Float64)kIOSBufferFrames};
           PUT(AudioValueRange, kRange);
         }
 #endif
