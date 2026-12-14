@@ -150,7 +150,24 @@ void wake_all(std::atomic<uint32_t>* w) {
   futex_wake_all(w);
 }
 
+constexpr int kSpinRounds = 2000;
+
+bool spin_while(const volatile uint32_t* w, uint32_t expect) {
+  for (int i = 0; i < kSpinRounds; ++i) {
+    if (*w != expect) {
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
+      return true;
+    }
+    __asm__ volatile("yield");
+  }
+  return false;
+}
+
 bool wait(std::atomic<uint32_t>* w, uint32_t expect, int64_t timeout_ns, bool* interrupted) {
+  if (timeout_ns != 0 && spin_while(reinterpret_cast<volatile uint32_t*>(w), expect)) {
+    if (interrupted) *interrupted = false;
+    return true;
+  }
   struct timespec ts, *tp = nullptr;
   if (timeout_ns >= 0) {
     ts = {static_cast<time_t>(timeout_ns / 1000000000), static_cast<long>(timeout_ns % 1000000000)};

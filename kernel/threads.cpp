@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "shm.h"
 #include "threads.h"
 
 #include <linux/futex.h>
@@ -314,6 +315,7 @@ void park_until_request(Worker* w) {
     w->next_idle = g_idle;
     g_idle = w;
   }
+  if (shm::spin_while(reinterpret_cast<volatile uint32_t*>(&w->wake), 0)) return;
   while (w->wake.load(std::memory_order_acquire) == 0) futex(&w->wake, FUTEX_WAIT_PRIVATE, 0);
 }
 

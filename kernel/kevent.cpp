@@ -1431,7 +1431,8 @@ int apply_workloop(int kq, const Kev& c) {
       while (mine() && !g_knotes[i].wl_woken) {
         uint32_t seq = g_wl_seq[i].load(std::memory_order_acquire);
         temp_unlock();
-        futex_call(&g_wl_seq[i], FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
+        if (!shm::spin_while(reinterpret_cast<volatile uint32_t*>(&g_wl_seq[i]), seq))
+          futex_call(&g_wl_seq[i], FUTEX_WAIT_PRIVATE, static_cast<int>(seq));
         g_lock.lock();
       }
       --g_wl_waiters[i];
@@ -1911,7 +1912,8 @@ trap::Sys kevent(trap::Ctx& c, int which, const uint64_t* a) {
       rel = {static_cast<time_t>(left / 1000000000), static_cast<long>(left % 1000000000)};
       tp = &rel;
     }
-    futex_call(&g_kqs[kq].seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
+    if (!shm::spin_while(reinterpret_cast<volatile uint32_t*>(&g_kqs[kq].seq), seq))
+      futex_call(&g_kqs[kq].seq, FUTEX_WAIT_PRIVATE, static_cast<int>(seq), tp);
     g_kqs[kq].waiters.fetch_sub(1, std::memory_order_relaxed);
   }
 }

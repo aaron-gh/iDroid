@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "bsd_aio.h"
+#include "shm.h"
 #include "bsd_lock.h"
 #include "bsd_fd.h"
 #include "commpage.h"
@@ -799,7 +800,13 @@ Sys psynch_cvwait(const uint64_t* a) {
   // A mutex passed in had waiters when libpthread released it: the kernel hands it on
   // (XNU's mutexdrop) before the waiter sleeps.
   if (a[3]) psynch_mutexdrop(a[3]);
-  long r = syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, nullptr, 0);
+  long r;
+  if (shm::spin_while(u, seen)) {
+    r = -1;
+    errno = EAGAIN;  // as FUTEX_WAIT answers a word that has changed
+  } else {
+    r = syscall(SYS_futex, u, FUTEX_WAIT, seen, tp, nullptr, 0);
+  }
   if (r != 0 && errno == ETIMEDOUT) return Sys::fail(d::ETIMEDOUT_);
   return Sys::fail(d::EINTR_);
 }
@@ -1242,8 +1249,14 @@ Sys do_ulock_wait(uint32_t op, uint64_t addr, uint64_t value, uint64_t timeout_n
   // a shared one across processes reports one, which costs at most a needless wake).
   bool unfair = type == 2 || type == 4;
   if (type == 2) ulock_waiter_enter(addr);
-  long r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
-                   static_cast<uint32_t>(value), tp, 0, 0);
+  long r;
+  if (shm::spin_while(reinterpret_cast<const volatile uint32_t*>(addr), static_cast<uint32_t>(value))) {
+    r = -1;
+    errno = EAGAIN;  // as FUTEX_WAIT answers a word that has changed
+  } else {
+    r = syscall(SYS_futex, addr, shared ? FUTEX_WAIT : FUTEX_WAIT_PRIVATE,
+                static_cast<uint32_t>(value), tp, 0, 0);
+  }
   int err = r < 0 ? errno : 0;
   uint64_t left = type == 2 ? static_cast<uint64_t>(ulock_waiter_leave(addr)) : 1;
   if (err == ETIMEDOUT) return ulock_result(op, d::ETIMEDOUT_);

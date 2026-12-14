@@ -54,5 +54,11 @@ void futex_wake_all(std::atomic<uint32_t>* word);
 // wake: the caller decides whether to re-enter or report it, as XNU's abortable waits do.
 bool wait(std::atomic<uint32_t>* word, uint32_t expect, int64_t timeout_ns,
           bool* interrupted = nullptr);
+// Checks *word for a short while (about 20 to 40 us) before a wait sleeps in the host
+// kernel; true when it changed from expect. Most of the guest's waits (a semaphore, a Mach
+// reply, a work item, an unfair lock) end within microseconds, while a sleep and wake through
+// FUTEX_WAIT costs tens of microseconds of scheduling, and VoiceOver, speech and rendering go
+// through hundreds of such hand-offs in a row.
+bool spin_while(const volatile uint32_t* word, uint32_t expect);
 
 }  // namespace idroid::shm
