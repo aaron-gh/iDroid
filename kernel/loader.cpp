@@ -213,21 +213,33 @@ void make_dynamic_region(const char* guest_dir) {
 // another cache: left alone.
 void restore_metal_compositor() {
   struct Word { uint64_t addr; uint32_t patched, original; };
-  static const Word kWords[] = {
-      {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
-      {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
-      {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+  // One list per known cache: iOS 27.2.1 (24B156), then iOS 27.3 (24C69).
+  static const Word kWords[][3] = {
+      {
+          {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
+          {0x1846BA540, 0xD2800000, 0xD503237F},  // CAMetalContextCreate: mov x0, #0 / pacibsp
+          {0x1846BA544, 0xD65F03C0, 0xA9BE4FF4},  //   ret / stp x20, x19, [sp, #-0x20]!
+      },
+      {
+          {0x18433CDC4, 0x140DC600, 0xD503237F},
+          {0x1846FA02C, 0xD2800000, 0xD503237F},
+          {0x1846FA030, 0xD65F03C0, 0xA9BE4FF4},
+      },
   };
-  for (const Word& w : kWords) {
-    auto* p = reinterpret_cast<uint32_t*>(w.addr);
-    if (!vm::range_in_guest(w.addr, 4) || (*p != w.patched && *p != w.original)) {
-      logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
-      return;
+  for (const auto& words : kWords) {
+    bool known = true;
+    for (const Word& w : words) {
+      auto* p = reinterpret_cast<uint32_t*>(w.addr);
+      known = known && vm::range_in_guest(w.addr, 4) && !vm::is_free(w.addr, 4) &&
+              (*p == w.patched || *p == w.original);
     }
+    if (!known) continue;
+    for (const Word& w : words)
+      if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
+        fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+    return;
   }
-  for (const Word& w : kWords)
-    if (*reinterpret_cast<uint32_t*>(w.addr) != w.original && !vm::write_code(w.addr, &w.original, 4))
-      fatal("cache code at %#llx: %s", (unsigned long long)w.addr, strerror(errno));
+  logf("ikernel: the cache's QuartzCore is not the one known: the window server stays on the CPU");
 }
 
 // The same for a cache whose patches fwprep keeps a list of its own for (a watch's: the
@@ -303,7 +315,7 @@ void apply_cache_words(const char* host_dir, const char* file) {
 // time from the constant and an event's from the timebase: at 13 MHz every event is in its
 // future, and none ever plays. The constants, literals each library keeps one of, get the
 // clock's rate, in this process's copy of the pages (its children inherit it). The addresses
-// are the known cache's, the literals of these values that the code next to them converts a
+// are a known cache's, the literals of these values that the code next to them converts a
 // time with; where one holds another value the cache is another, and none is touched. Not a
 // patch of fwprep's (codePatches): the value is the device's that runs the system, and a
 // cache may be prepared on another machine.
@@ -311,40 +323,54 @@ void set_counter_rate() {
   constexpr double kPhoneRate = 24000000.0;
   const double rate = static_cast<double>(commpage::frequency());
   if (rate == kPhoneRate) return;
-  static const uint64_t kSecondsPerTick[] = {
-      0x19F1C62F0,  // AudioToolboxCore
-      0x1B2551B70,  // AudioToolbox (the haptic server and its synthesizer)
-      0x1C1260F88,  // AVFAudio
-      0x206EEF170,  // libAudioDSP
-      0x20DB734B0,  // PHASE
-      0x2265294A8,  // libEmbeddedSystemAUs
-      0x22BEA84B8,  // CoreAudio
-      0x22C2318F8,  // VoiceProcessor
-      0x22C306EC0,  // CoreHaptics
-      0x24BC61C90,  // CoreMIDI
-      0x2833A3D10,  // GameControllerServer
-      0x2C69B7320,  // libAudioDSPCore
-  };
-  static const uint64_t kTicksPerSecond[] = {
-      0x19F1C5EF0,  // AudioToolboxCore
-      0x1B2551A20,  // AudioToolbox
-      0x1C1260F90,  // AVFAudio
-      0x206EEFDD0,  // libAudioDSP
-      0x2070822E8,  // AudioDSPGraph
-      0x20DB73500,  // PHASE
-      0x226528FE8,  // libEmbeddedSystemAUs
-      0x22BEA82F8,  // CoreAudio
-      0x22C231B98,  // VoiceProcessor
-      0x2C0DB7CD8,  // caulk
+  struct Literals { uint64_t seconds_per_tick[12], ticks_per_second[10]; };
+  // One list per known cache: iOS 27.2.1 (24B156), then iOS 27.3 (24C69), library for library.
+  static const Literals kCaches[] = {
+      {{
+           0x19F1C62F0,  // AudioToolboxCore
+           0x1B2551B70,  // AudioToolbox (the haptic server and its synthesizer)
+           0x1C1260F88,  // AVFAudio
+           0x206EEF170,  // libAudioDSP
+           0x20DB734B0,  // PHASE
+           0x2265294A8,  // libEmbeddedSystemAUs
+           0x22BEA84B8,  // CoreAudio
+           0x22C2318F8,  // VoiceProcessor
+           0x22C306EC0,  // CoreHaptics
+           0x24BC61C90,  // CoreMIDI
+           0x2833A3D10,  // GameControllerServer
+           0x2C69B7320,  // libAudioDSPCore
+       }, {
+           0x19F1C5EF0,  // AudioToolboxCore
+           0x1B2551A20,  // AudioToolbox
+           0x1C1260F90,  // AVFAudio
+           0x206EEFDD0,  // libAudioDSP
+           0x2070822E8,  // AudioDSPGraph
+           0x20DB73500,  // PHASE
+           0x226528FE8,  // libEmbeddedSystemAUs
+           0x22BEA82F8,  // CoreAudio
+           0x22C231B98,  // VoiceProcessor
+           0x2C0DB7CD8,  // caulk
+       }},
+      {{0x19F576ED8, 0x1B2D560D0, 0x1C20A0028, 0x2091AE780, 0x20F8A64B0, 0x229CB49E8, 0x22F5849A8,
+        0x22F90D8E8, 0x22F9E2EC0, 0x250D37A20, 0x287A59D10, 0x2CD65E320},
+       {0x19F576AD8, 0x1B2D55F80, 0x1C20A0030, 0x2091AF3F0, 0x207FB72E8, 0x20F8A6500, 0x229CB4528,
+        0x22F5847E8, 0x22F90DB88, 0x2C755DCD8}},
   };
   auto holds = [](uint64_t addr, double v) {
     return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
            memcmp(reinterpret_cast<void*>(addr), &v, sizeof v) == 0;
   };
-  bool known = true;
-  for (uint64_t a : kSecondsPerTick) known = known && holds(a, 1 / kPhoneRate);
-  for (uint64_t a : kTicksPerSecond) known = known && holds(a, kPhoneRate);
-  if (!known) {
+  const Literals* found = nullptr;
+  for (const Literals& c : kCaches) {
+    bool known = true;
+    for (uint64_t a : c.seconds_per_tick) known = known && holds(a, 1 / kPhoneRate);
+    for (uint64_t a : c.ticks_per_second) known = known && holds(a, kPhoneRate);
+    if (known) {
+      found = &c;
+      break;
+    }
+  }
+  if (!found) {
     logf("ikernel: the cache's audio libraries are not the ones known: their clock stays at 24 MHz");
     return;
   }
@@ -352,8 +378,8 @@ void set_counter_rate() {
     if (!vm::write_code(addr, &v, sizeof v))
       fatal("cache constant at %#llx: %s", (unsigned long long)addr, strerror(errno));
   };
-  for (uint64_t a : kSecondsPerTick) put(a, 1 / rate);
-  for (uint64_t a : kTicksPerSecond) put(a, rate);
+  for (uint64_t a : found->seconds_per_tick) put(a, 1 / rate);
+  for (uint64_t a : found->ticks_per_second) put(a, rate);
 }
 
 constexpr uint32_t kSvcInsn = 0xD4001001u;           // svc #0x80
