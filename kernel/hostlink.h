@@ -16,7 +16,7 @@
 //     0: none (sensor off), u32 0. Sent when it changes and, for the sensors that are on, to
 //     a client that connects.
 // Client to server, 20 bytes each but 'IDDM':
-//   a touch change: u32 'IDTC', u32 finger, u32 phase (0 down, 1 move, 2 up, 3 cancel), f32 x,
+//   a touch change: u32 'IDTC', u32 finger (bit 8: more fingers of the same sample follow), u32 phase (0 down, 1 move, 2 up, 3 cancel), f32 x,
 //     f32 y (0..1 across the panel, origin top left);
 //   a relative trackpad contact: 'IDTP', same fields as 'IDTC', normalized across the trackpad;
 //   when the touch changes and sensor samples that follow happened: u32 'IDTM', u64

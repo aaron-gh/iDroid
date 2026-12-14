@@ -1422,11 +1422,17 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     }
 
     private void send(long nanos, int finger, int phase, float px, float py) {
+        send(nanos, finger, phase, px, py, false);
+    }
+
+    /** more: further fingers of the same sample follow (PanelLink.TOUCH_MORE). */
+    private void send(long nanos, int finger, int phase, float px, float py, boolean more) {
         float[] pt = new float[2];
         if (!mapToPanel(px, py, pt)) return;
         fingerX[finger] = pt[0];
         fingerY[finger] = pt[1];
-        link.touch(nanos, finger, phase, fingerX[finger], fingerY[finger], relativeTouch);
+        link.touch(nanos, more && !relativeTouch ? finger | PanelLink.TOUCH_MORE : finger, phase,
+                fingerX[finger], fingerY[finger], relativeTouch);
     }
 
     // ---- Android's back ----
@@ -1993,10 +1999,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             return true;
         }
         if (zoomButton != null && zoomTouch(e)) return true;
-        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP)
-                && android.util.Log.isLoggable(AudioLink.LATENCY_TAG, android.util.Log.DEBUG))
-            android.util.Log.d(AudioLink.LATENCY_TAG, (action == MotionEvent.ACTION_DOWN ? "down " : "up ")
-                    + e.getEventTime() + " handled " + SystemClock.uptimeMillis());
+        if (action != MotionEvent.ACTION_MOVE && android.util.Log.isLoggable(AudioLink.LATENCY_TAG, android.util.Log.DEBUG))
+            android.util.Log.d(AudioLink.LATENCY_TAG, MotionEvent.actionToString(action) + " pointers "
+                    + e.getPointerCount() + " at " + e.getEventTime() + " handled " + SystemClock.uptimeMillis());
         trackScroll(e);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
@@ -2018,9 +2023,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             case MotionEvent.ACTION_MOVE:
                 // Every sample the system batched, so fast swipes keep their shape, each with
                 // its own time and in the order of those: they all arrive in one moment.
+                // The fingers of one sample go as one report (TOUCH_MORE on all but the last).
                 for (int h = 0; h <= e.getHistorySize(); ++h) {
                     boolean last = h == e.getHistorySize();
                     long at = last ? timeOf(e) : timeOf(e, h);
+                    int pending = -1;
+                    float px = 0, py = 0;
                     for (int i = 0; i < e.getPointerCount(); ++i) {
                         if (!mac && isStylus(e, i)) {
                             if (stylusPointerId >= 0 && e.getPointerId(i) == stylusPointerId) {
@@ -2030,9 +2038,12 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                         }
                         int f = fingerOf(e.getPointerId(i), false);
                         if (f < 0) continue;
-                        if (last) send(at, f, PanelLink.MOVE, e.getX(i), e.getY(i));
-                        else send(at, f, PanelLink.MOVE, e.getHistoricalX(i, h), e.getHistoricalY(i, h));
+                        if (pending >= 0) send(at, pending, PanelLink.MOVE, px, py, true);
+                        pending = f;
+                        px = last ? e.getX(i) : e.getHistoricalX(i, h);
+                        py = last ? e.getY(i) : e.getHistoricalY(i, h);
                     }
+                    if (pending >= 0) send(at, pending, PanelLink.MOVE, px, py);
                 }
                 break;
             case MotionEvent.ACTION_UP:

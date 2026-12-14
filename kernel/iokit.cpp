@@ -1643,7 +1643,9 @@ struct HidService {
 std::mutex g_hid_lock;
 std::vector<HidService> g_hid;   // the services with a client
 bool g_ringer_on = true;         // the switch's position: at ring until the host says otherwise
-struct { bool down, from_edge; int source; float x, y; } g_fingers[5];
+// pending: the changes (kIOHIDDigitizerEvent* mask) not yet reported, for a sample whose
+// fingers come as several touches (TOUCH_MORE) and go to iOS as one hand event.
+struct { bool down, from_edge; int source; float x, y; uint32_t pending; } g_fingers[5];
 struct { bool in_range, touching; int source; float x, y; } g_stylus;
 struct {
   bool down[2];
@@ -1807,8 +1809,11 @@ static_assert(sizeof(HidButtonEventData) == 32);
 constexpr uint32_t kHidOptAbsolute = 1;
 
 // A touch becomes what a digitizer driver reports: a hand event (the collection) with one
-// finger event per contact.
-void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns) {
+// finger event per contact. With `more`, further fingers of the same sample follow: the
+// change is kept, and the last finger's touch reports them all in one hand event, as a
+// digitizer reports every finger of a scan together.
+void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, float y, uint64_t time_ns,
+                     bool more = false) {
   if (finger >= 5 || phase > 3) return;
   auto& f = g_fingers[finger];
   if ((phase == 0) == f.down) return;  // a second down, or a move or up with no contact
@@ -1829,6 +1834,8 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   if (phase == 0) f.from_edge = f.x < kRimX || f.x > 1 - kRimX || f.y < kRimY || f.y > 1 - kRimY;
   if (phase == 3) change |= kCancel;
   if (f.from_edge) change |= kFromEdgeTip;
+  f.pending |= change;
+  if (more) return;
   const bool mac = identity::mac();
 
   struct Element {
@@ -1850,13 +1857,16 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   // parent as a single contact and ignores the identities of its finger children.
   constexpr uint32_t kOptCollection = 1u << 1;
   hand.transducer_type = kHand;
-  hand.event_mask = change & ~kFromEdgeTip;
+  uint32_t all = 0;
+  for (auto& g : g_fingers) all |= g.pending;
+  hand.event_mask = all & ~kFromEdgeTip;
   unsigned active = 0;
   double sum_x = 0, sum_y = 0;
   uint32_t n = 1;
   for (uint32_t k = 0; k < 5; ++k) {
     auto& g = g_fingers[k];
-    bool changed = k == finger;
+    const uint32_t changed = g.pending;
+    g.pending = 0;
     if (!g.down && !changed) continue;
     if (g.down) {
       ++active;
@@ -1875,7 +1885,7 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
     e.transducer_index = k + 1;
     e.transducer_type = kFinger;
     e.identity = k + 2;
-    e.event_mask = changed ? change : 0;
+    e.event_mask = changed;
     e.orientation_type = 2;  // quality: the values the firmware gives a finger event
     e.quality = e.density = e.irregularity = 1.0;
     e.major_radius = e.minor_radius = 5.0;
@@ -2352,14 +2362,17 @@ void input_from_host(const hostlink::Input& in) {
     HidService* d = in.kind == hostlink::Input::kTouch
                         ? hid_service_for(kUsagePageDigitizer, kUsageTouchScreen) : nullptr;
     if (d) {
-      if (!d->queue || !d->notify_port || in.a >= 5) return;
-      auto& f = g_fingers[in.a];
+      // The finger in the low byte; TOUCH_MORE (0x100): more fingers of this sample follow.
+      const uint32_t finger = in.a & 0xff;
+      const bool more = (in.a & 0x100) != 0;
+      if (!d->queue || !d->notify_port || finger >= 5) return;
+      auto& f = g_fingers[finger];
       if (in.b == 0) {
         // A new panel may already be taking input while the old connection is closing.
-        if (f.down) touch_from_host(*d, in.a, 3, f.x, f.y, in.time_ns);
+        if (f.down) touch_from_host(*d, finger, 3, f.x, f.y, in.time_ns);
         f.source = in.source;
       } else if (f.source != in.source) return;
-      touch_from_host(*d, in.a, in.b, in.x, in.y, in.time_ns);
+      touch_from_host(*d, finger, in.b, in.x, in.y, in.time_ns, more);
     } else {
       if (in.kind == hostlink::Input::kTouch) {
         // The registry, not client open order, decides whether direct touches can fall back.
