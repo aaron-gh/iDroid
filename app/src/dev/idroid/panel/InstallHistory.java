@@ -27,6 +27,8 @@ final class InstallHistory {
     private final Dialog dialog;
     private final Ui ui;
     private String last;
+    private Ui.FocusMemory focus;  // screen reader focus kept across render()
+    private final java.util.Map<String, String> stages = new java.util.HashMap<>();  // job id: stage announced
 
     static void show(Activity a) {
         if (!a.isFinishing() && !a.isDestroyed()) new InstallHistory(a).open();
@@ -39,6 +41,7 @@ final class InstallHistory {
         jobs = new InstallJobs(device.home(a));
         scale = a.getResources().getDisplayMetrics().density;
         rows = column();
+        focus = new Ui.FocusMemory(rows);
         progress = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
         progress.setIndeterminate(true);
         progress.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(ui.accent));
@@ -139,6 +142,12 @@ final class InstallHistory {
             if (!j.detail.isEmpty() && !"installed".equals(j.stage)) label(item, detail(j.detail), 13, ui.warn);
         }
         progress.setVisibility(active ? View.VISIBLE : View.INVISIBLE);
+        focus.restore();
+        for (InstallJobs.Job j : all) {  // a job's new stage is announced; the first look is not
+            String was = stages.put(j.id, j.stage);
+            if (was != null && !was.equals(j.stage))
+                rows.announceForAccessibility(j.name + ": " + device.words(activity.getString(stage(j.stage))));
+        }
     }
 
     /** The palette's colour for a stage that is not running: done, failed, or in between. */

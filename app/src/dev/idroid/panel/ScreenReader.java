@@ -16,6 +16,8 @@ final class ScreenReader {
     static final String VOICEOVER = "voiceover-with-screen-reader";
     /** Route touches on the iOS screen to iOS while DirectTouchService is enabled. */
     static final String DIRECT_TOUCH = "direct-touch";
+    /** Play iOS audio as accessibility audio while a screen reader is on. */
+    static final String ACCESSIBILITY_AUDIO = "ios-accessibility-audio";
     /** The Direct Touch notice in MainActivity is not shown again. */
     static final String NOTICE_DISMISSED = "direct-touch-notice-dismissed";
 
@@ -25,18 +27,28 @@ final class ScreenReader {
         return c.getSharedPreferences("panel", Context.MODE_PRIVATE);
     }
 
-    /** True when explore by touch is on or a service with spoken feedback is enabled. */
+    /**
+     * True when explore by touch is on or SandFly is enabled (SandFly without explore by touch:
+     * keyboard use). Other spoken-feedback services, such as Select to Speak, do not count.
+     */
     static boolean on(Context c) {
         AccessibilityManager am = c.getSystemService(AccessibilityManager.class);
         if (am == null || !am.isEnabled()) return false;
-        if (am.isTouchExplorationEnabled()) return true;
-        return !am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_SPOKEN).isEmpty();
+        return am.isTouchExplorationEnabled() || SandFlyDirectTouch.enabled(c);
     }
 
     /** The value for `fwprep locale -voiceover`, or null to leave iOS's setting unchanged. */
     static String voiceOver(Context c) {
         if (!prefs(c).getBoolean(VOICEOVER, true)) return null;
         return on(c) ? "yes" : "no";
+    }
+
+    /**
+     * True when iOS audio plays on Android's accessibility stream: VoiceOver speech then follows
+     * the accessibility volume, as Android screen readers do, and so does every other iOS sound.
+     */
+    static boolean accessibilityAudio(Context c) {
+        return prefs(c).getBoolean(ACCESSIBILITY_AUDIO, false) && on(c);
     }
 
     static boolean directTouchWanted(Context c) {

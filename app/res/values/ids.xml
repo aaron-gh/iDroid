@@ -5,4 +5,17 @@
     <item type="id" name="access_move_right" />
     <item type="id" name="access_move_up" />
     <item type="id" name="access_move_down" />
+    <!-- PanelActions and the side button quick action. -->
+    <item type="id" name="access_home_action" />
+    <item type="id" name="access_app_switcher" />
+    <item type="id" name="access_side_button_action" />
+    <item type="id" name="access_side_button_hold" />
+    <item type="id" name="access_accessibility_shortcut" />
+    <item type="id" name="access_control_center" />
+    <item type="id" name="access_notification_center_action" />
+    <item type="id" name="access_quick_actions" />
+    <item type="id" name="access_direct_touch" />
+    <item type="id" name="access_settings" />
+    <item type="id" name="access_restart" />
+    <item type="id" name="access_share_logs" />
 </resources>

@@ -19,6 +19,11 @@ import android.widget.ImageButton;
 /** Only the button takes touches. The rest of this layer lets them reach the panel. */
 final class QuickButton extends FrameLayout {
     static final String ENABLED = "quick-actions-button";
+
+    /** Shown when the setting is on; by default while a screen reader is on (DirectTouch leaves it to the reader). */
+    static boolean enabled(Context c, SharedPreferences prefs) {
+        return prefs.getBoolean(ENABLED, ScreenReader.on(c));
+    }
     private static final String RIGHT = "quick-actions-right", HEIGHT = "quick-actions-height";
     private final SharedPreferences prefs;
     private final ImageButton button;

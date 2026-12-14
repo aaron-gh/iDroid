@@ -94,7 +94,8 @@ public final class SettingsActivity extends Activity {
         }
     }
 
-    private TextView directTouchDetail;  // the service row's detail, while the main page shows it
+    private TextView directTouchDetail;
+    private Ui.FocusMemory focus;  // screen reader focus kept across render()  // the service row's detail, while the main page shows it
 
     @Override protected void onResume() {
         super.onResume();
@@ -143,6 +144,9 @@ public final class SettingsActivity extends Activity {
         back.setTextColor(GREEN);
         back.setPadding(dp(8), 0, dp(12), dp(4));
         back.setContentDescription(getString(R.string.back));
+        back.setMinWidth(dp(48));
+        back.setMinHeight(dp(48));
+        back.setGravity(Gravity.CENTER);
         back.setOnClickListener(v -> goBack());
         Ui.buttonRole(back);
         bar.addView(back);
@@ -150,8 +154,6 @@ public final class SettingsActivity extends Activity {
         title.setTextSize(28);
         title.setTextColor(WHITE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setSingleLine();
-        title.setEllipsize(TextUtils.TruncateAt.END);
         Ui.heading(title);
         bar.addView(title);
         root.addView(bar);
@@ -162,6 +164,7 @@ public final class SettingsActivity extends Activity {
         body.setPadding(dp(16), dp(8), dp(16), dp(24));
         scroll.addView(body);
         ui.column(body);
+        focus = new Ui.FocusMemory(body);
         root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
 
@@ -204,6 +207,7 @@ public final class SettingsActivity extends Activity {
     private void go(Page p) {
         page = p;
         hint = null;  // a choice's note belongs to the page it was made on
+        focus.clear();
         render();
         scroll.scrollTo(0, 0);
         // Screen reader focus moves to the new page's title.
@@ -221,6 +225,7 @@ public final class SettingsActivity extends Activity {
             case TEXT: text(); break;
             case MAC_DESKTOP: macDesktop(); break;
         }
+        focus.restore();
     }
 
     // ---- the pages ----
@@ -236,6 +241,8 @@ public final class SettingsActivity extends Activity {
 
     private void main() {
         title.setText(R.string.settings_title);
+        boolean reader = ScreenReader.on(this) && Device.current(this).ios();
+        if (reader) accessibility();  // first while a screen reader is on
         LinearLayout g = group(null);
         updateDetail = row(g, getString(R.string.settings_update), getString(R.string.settings_version, version()), v -> checkUpdate());
         if (checking) updateDetail.setText(R.string.update_checking);
@@ -249,8 +256,9 @@ public final class SettingsActivity extends Activity {
         Device current = Device.current(this);
         for (Device d : Device.listed()) {
             boolean now = d == current;
-            String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "");
-            row(g, d.name, detail, v -> { if (!now) switchTo(d); });
+            String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "")
+                    + (!d.ios() && ScreenReader.on(this) ? " · " + getString(R.string.access_no_screen_reader) : "");
+            row(g, d.name, detail, now ? null : v -> switchTo(d));
         }
         if (current == Device.MAC) {
             LinearLayout desktop = group(null);
@@ -303,7 +311,7 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
-        if (current.ios()) accessibility();
+        if (current.ios() && !reader) accessibility();
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
             PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
@@ -320,6 +328,7 @@ public final class SettingsActivity extends Activity {
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
         android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);
         follow.setText(null);
+        follow.setContentDescription(getString(R.string.panel_brightness_follow));
         ui.controlRow(g, getString(R.string.panel_brightness_follow), null, follow, null);
         LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -352,7 +361,7 @@ public final class SettingsActivity extends Activity {
                     R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
-        if (Device.current(this) == Device.PHONE) {
+        if (current.ios()) {
             // The features of the running iOS, apart from how it is shown.
             LinearLayout guest = group(null);
             row(guest, getString(R.string.nav_title), getString(R.string.nav_detail), v -> {
@@ -364,20 +373,22 @@ public final class SettingsActivity extends Activity {
             });
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             ui.switchRow(guest, getString(R.string.nav_button), getString(R.string.nav_button_detail),
-                    prefs.getBoolean(QuickButton.ENABLED, false),
+                    QuickButton.enabled(this, prefs),
                     (button, checked) -> prefs.edit().putBoolean(QuickButton.ENABLED, checked).apply());
-            ui.switchRow(guest, getString(R.string.settings_camera), getString(R.string.settings_camera_detail),
-                    prefs.getBoolean(CameraLink.ENABLED, true),
-                    (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
-            row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
-            boolean optedIn = MicLink.optedIn(this);
-            ui.switchRow(guest, getString(R.string.mic_input),
-                    getString(!optedIn ? R.string.mic_disabled :
-                            MicLink.enabled(this) ? R.string.mic_enabled : R.string.mic_revoked), optedIn,
-                    (button, checked) -> {
-                        MicLink.toggle(this, checked);
-                        button.post(this::render);
-                    });
+            if (current == Device.PHONE) {
+                ui.switchRow(guest, getString(R.string.settings_camera), getString(R.string.settings_camera_detail),
+                        prefs.getBoolean(CameraLink.ENABLED, true),
+                        (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
+                row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
+                boolean optedIn = MicLink.optedIn(this);
+                ui.switchRow(guest, getString(R.string.mic_input),
+                        getString(!optedIn ? R.string.mic_disabled :
+                                MicLink.enabled(this) ? R.string.mic_enabled : R.string.mic_revoked), optedIn,
+                        (button, checked) -> {
+                            MicLink.toggle(this, checked);
+                            button.post(this::render);
+                        });
+            }
         }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
@@ -408,8 +419,11 @@ public final class SettingsActivity extends Activity {
             directTouchDetail = row(g, getString(R.string.settings_direct_touch_service), directTouchState(),
                     v -> DirectTouch.openSettings(this));
         }
+        ui.switchRow(g, getString(R.string.settings_accessibility_audio), getString(R.string.settings_accessibility_audio_detail),
+                prefs.getBoolean(ScreenReader.ACCESSIBILITY_AUDIO, false),
+                (button, checked) -> prefs.edit().putBoolean(ScreenReader.ACCESSIBILITY_AUDIO, checked).apply());
         ui.switchRow(g, getString(R.string.settings_keyboard), getString(R.string.settings_keyboard_detail),
-                prefs.getBoolean(IosKeyboard.ENABLED, false),
+                IosKeyboard.enabled(this),
                 (button, checked) -> prefs.edit().putBoolean(IosKeyboard.ENABLED, checked).apply());
         if (Build.VERSION.SDK_INT < 30) ui.footer(g, getString(R.string.settings_direct_touch_unsupported));
     }
@@ -1212,6 +1226,7 @@ public final class SettingsActivity extends Activity {
                     updateDetail.setText(getString(R.string.update_available, newer.version));
                     updateDetail.setTextColor(GREEN);
                 }
+                updateDetail.announceForAccessibility(updateDetail.getText());
             }
             if (newer != null) UpdateCheck.offer(this, newer, false);
         });
@@ -1274,6 +1289,7 @@ public final class SettingsActivity extends Activity {
                 if (logsDetail != null) {
                     logsDetail.setText(z != null ? getString(R.string.settings_logs_detail) : getString(R.string.logs_failed, err));
                     logsDetail.setTextColor(z != null ? GREY : RED);
+                    if (z == null) logsDetail.announceForAccessibility(logsDetail.getText());
                 }
                 if (z != null) LogShare.share(this, z);
             });

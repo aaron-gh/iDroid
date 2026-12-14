@@ -1518,8 +1518,54 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     // Use a pointer outside Android's ID range so cancelTouches() also releases this swipe.
     private int switcherPointer = 32;
 
+    private static final int HID_LCTRL = 0xE0, HID_LALT = 0xE2, HID_H = 0x0B;
+    private static final long PRESS_MS = 80, BETWEEN_PRESSES_MS = 150;
+
+    /**
+     * Presses the side button `count` times (2: Apple Pay, 3: the Accessibility Shortcut), or
+     * holds it for holdMs when holdMs is above 0 (Siri). Main thread.
+     */
+    void sideButton(int count, long holdMs) {
+        if (link == null) return;
+        final PanelLink l = link;
+        long at = 0;
+        for (int i = 0; i < count; i++) {
+            final long up = holdMs > 0 ? holdMs : PRESS_MS;
+            postDelayed(() -> l.key(PanelLink.USAGE_POWER, true), at);
+            postDelayed(() -> l.key(PanelLink.USAGE_POWER, false), at + up);
+            at += up + BETWEEN_PRESSES_MS;
+        }
+    }
+
+    /** VoiceOver's keyboard command Control-Option-H, `count` times: 1 Home, 2 App Switcher. */
+    private void voiceOverH(int count) {
+        final PanelLink l = link;
+        long at = 0;
+        for (int i = 0; i < count; i++) {
+            postDelayed(() -> {
+                l.hidKey(PanelLink.PAGE_KEYBOARD, HID_LCTRL, true);
+                l.hidKey(PanelLink.PAGE_KEYBOARD, HID_LALT, true);
+                l.hidKey(PanelLink.PAGE_KEYBOARD, HID_H, true);
+            }, at);
+            postDelayed(() -> {
+                l.hidKey(PanelLink.PAGE_KEYBOARD, HID_H, false);
+                l.hidKey(PanelLink.PAGE_KEYBOARD, HID_LALT, false);
+                l.hidKey(PanelLink.PAGE_KEYBOARD, HID_LCTRL, false);
+            }, at + PRESS_MS);
+            at += PRESS_MS + BETWEEN_PRESSES_MS;
+        }
+    }
+
+    /**
+     * The App Switcher: with a screen reader on (VoiceOver), its keyboard command; otherwise a
+     * swipe up from the bottom edge that stops midway.
+     */
     void appSwitcher() {
         if (!showsIos()) return;
+        if (ScreenReader.on(getContext())) {
+            voiceOverH(2);
+            return;
+        }
         for (int pointer : pointerOfFinger) if (pointer != -1) return;
         endFling();
         final int id = ++switcherPointer;
@@ -1550,6 +1596,18 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private int accessState = -1;      // main thread: the state last described
     private String accessStatus = "";  // main thread: the status line last announced
     private Runnable onAccessChange;   // main thread
+    private static final long STILL_STARTING_MS = 30_000;
+    /** While iOS starts, a screen reader hears that it still does every STILL_STARTING_MS. */
+    private final Runnable stillStarting = () -> {
+        if (accessState != ACCESS_STARTING || !isShown()) return;
+        announceForAccessibility(Device.current(getContext()).words(getContext().getString(R.string.access_panel_still_starting)));
+        postDelayed(this.stillStarting, STILL_STARTING_MS);
+    };
+
+    /** The boot ended before the Home Screen (showFailure). */
+    boolean failed() {
+        return failed;
+    }
 
     /** Runs on the main thread after the panel's state changes (DirectTouch). */
     void onAccessChange(Runnable r) {
@@ -1580,10 +1638,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             announceForAccessibility(desc);
         } else if (state == ACCESS_SHOWN && accessState == ACCESS_STARTING) {
             announceForAccessibility(device.words(c.getString(R.string.access_panel_started)));
+        } else if (state == ACCESS_OFF && accessState == ACCESS_SHOWN) {
+            announceForAccessibility(desc);
         } else if (state == ACCESS_STARTING && !line.isEmpty() && !line.equals(accessStatus)) {
             announceForAccessibility(join(line, detail));
         }
         accessStatus = state == ACCESS_STARTING ? line : "";
+        removeCallbacks(stillStarting);
+        if (state == ACCESS_STARTING) postDelayed(stillStarting, STILL_STARTING_MS);
         accessState = state;
         if (onAccessChange != null) onAccessChange.run();
     }

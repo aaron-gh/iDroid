@@ -49,6 +49,16 @@ final class AudioLink {
     private volatile Socket socket;
     private Thread thread;
     private volatile int latencyMs;
+    /** Plays as accessibility audio (ScreenReader.ACCESSIBILITY_AUDIO) instead of media. */
+    private final boolean accessibility;
+
+    AudioLink() {
+        this(false);
+    }
+
+    AudioLink(boolean accessibility) {
+        this.accessibility = accessibility;
+    }
 
     /**
      * Current end-to-end speaker output latency in milliseconds while audio is actively playing,
@@ -107,8 +117,10 @@ final class AudioLink {
                 bufBytes += (frame - bufBytes % frame) % frame;
                 track = new AudioTrack.Builder()
                         .setAudioAttributes(new AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                                .setUsage(accessibility ? AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+                                        : AudioAttributes.USAGE_MEDIA)
+                                .setContentType(accessibility ? AudioAttributes.CONTENT_TYPE_SPEECH
+                                        : AudioAttributes.CONTENT_TYPE_MUSIC).build())
                         .setAudioFormat(new AudioFormat.Builder()
                                 .setSampleRate(rate).setChannelMask(mask)
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())

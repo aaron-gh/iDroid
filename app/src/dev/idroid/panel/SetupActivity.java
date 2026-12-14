@@ -37,7 +37,7 @@ import java.util.Locale;
  * like. MainActivity opens it while Setup.needed says so.
  */
 public final class SetupActivity extends Activity {
-    private enum Step { WELCOME, DEVICE, GPU, BACKGROUND, FIRMWARE, NOTICE, FIRST_BOOT }
+    private enum Step { WELCOME, ACCESS, DEVICE, GPU, BACKGROUND, FIRMWARE, NOTICE, FIRST_BOOT }
 
     /** An extra: the guide starts at the firmware step (a device whose system Settings deleted). */
     static final String FIRMWARE_STEP = "dev.idroid.panel.setup.FIRMWARE";
@@ -49,6 +49,7 @@ public final class SetupActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView stepLabel, title;
     private LinearLayout body;
+    private Ui.FocusMemory focus;  // screen reader focus kept across render()
     private ScrollView scroll;
     private Button back, next;
 
@@ -82,6 +83,7 @@ public final class SetupActivity extends Activity {
         root.setPadding(pad, dp(32), pad, dp(16));
 
         stepLabel = text(root, "", 13, GREY);
+        stepLabel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);  // read with the title (go)
         title = text(root, "", 28, WHITE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setPadding(0, dp(4), 0, dp(16));
@@ -92,6 +94,7 @@ public final class SetupActivity extends Activity {
         body.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(body);
         ui.column(body);
+        focus = new Ui.FocusMemory(body);
         root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
 
         LinearLayout bar = new LinearLayout(this);
@@ -146,6 +149,7 @@ public final class SetupActivity extends Activity {
         @Override
         public void run() {
             if (step == Step.FIRMWARE) {
+                announceOutcome();
                 if (!firmwareShape().equals(firmwareShape)) render();
                 else updateProgress();
             } else if (step == Step.BACKGROUND && ++ticks % 2 == 0) {
@@ -158,11 +162,48 @@ public final class SetupActivity extends Activity {
 
     private void go(Step s) {
         step = s;
+        focus.clear();
         render();
         scroll.scrollTo(0, 0);
-        // Screen reader focus moves to the new step's title.
-        title.post(() -> title.performAccessibilityAction(
-                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null));
+        // Screen reader focus moves to the new step's title, read with "Step n of m".
+        title.post(() -> {
+            title.setContentDescription(stepLabel.getVisibility() == View.VISIBLE
+                    ? stepLabel.getText() + ". " + title.getText() : null);
+            title.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        });
+    }
+
+    private FirmwareDownload.Phase downloadPhase;  // the phases last seen by announceOutcome
+    private FirmwareInstall.Phase installPhase;
+    private boolean hadFirmware;
+
+    /**
+     * Announces how a download or an install ended (failed, paused, downloaded, installed),
+     * whether the step shows progress or not.
+     */
+    private void announceOutcome() {
+        FirmwareDownload.Phase d = FirmwareDownload.status.phase;
+        FirmwareInstall.Phase i = FirmwareInstall.status.phase;
+        boolean has = Kernel.hasFirmware(this);
+        if (downloadPhase != null) {
+            String say = null;
+            if (has && !hadFirmware) say = getString(R.string.firmware_installed);
+            else if (i != installPhase && i == FirmwareInstall.Phase.FAILED) say = FirmwareInstall.status.error;
+            else if (d != downloadPhase) {
+                FirmwareDownload.Status st = FirmwareDownload.status;
+                switch (d) {
+                    case FAILED: say = getString(R.string.firmware_error, st.noSpace ? getString(R.string.firmware_no_space) : st.error); break;
+                    case PAUSED: say = getString(R.string.firmware_paused); break;
+                    case DONE: say = getString(R.string.firmware_downloaded); break;
+                    default: break;
+                }
+            }
+            if (say != null && !say.isEmpty()) body.announceForAccessibility(say);
+        }
+        downloadPhase = d;
+        installPhase = i;
+        hadFirmware = has;
     }
 
     private int announcedTenth = -1;        // the last 10 % step of progress announced
@@ -202,6 +243,9 @@ public final class SetupActivity extends Activity {
         });
         switch (step) {
             case WELCOME: welcome(); break;
+            case ACCESS:
+                if (!steps().contains(Step.ACCESS)) { go(Step.DEVICE); return; }
+                access(); break;
             case DEVICE: device(); break;
             case GPU: gpu(); break;
             case BACKGROUND: background(); break;
@@ -214,6 +258,7 @@ public final class SetupActivity extends Activity {
             case FIRST_BOOT: firstBoot(); break;
         }
         next.setAlpha(next.isEnabled() ? 1 : 0.4f);
+        focus.restore();
     }
 
     // ---- the steps ----
@@ -257,7 +302,8 @@ public final class SetupActivity extends Activity {
         words.addView(name);
         TextView detail = new TextView(this);
         detail.setText(d.name + " · " + (d.installed(this) ? getString(R.string.welcome_installed)
-                : getString(R.string.welcome_download, Setup.bytes(d.downloadTotal()))));
+                : getString(R.string.welcome_download, Setup.bytes(d.downloadTotal())))
+                + (!d.ios() && ScreenReader.on(this) ? " · " + getString(R.string.access_no_screen_reader) : ""));
         detail.setTextColor(GREY);
         detail.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         words.addView(detail);
@@ -403,6 +449,7 @@ public final class SetupActivity extends Activity {
     private java.util.List<Step> steps() {
         java.util.List<Step> steps = new java.util.ArrayList<>(java.util.Arrays.asList(Step.values()));
         if (!noticeApplies()) steps.remove(Step.NOTICE);
+        if (!ScreenReader.on(this) || !Device.current(this).ios()) steps.remove(Step.ACCESS);
         return steps;
     }
 
@@ -436,12 +483,15 @@ public final class SetupActivity extends Activity {
                 gpu = p;
                 gpuFor = asked;
                 probing = false;
+                gpuAnswered = true;
                 if (!isFinishing()
                         && (step == Step.GPU || step == Step.NOTICE || step == Step.FIRMWARE))
                     render();
             });
         }, "gpu probe").start();
     }
+
+    private boolean gpuAnswered;  // the probe answered since the GPU step last showed
 
     private void gpu() {
         title.setText(words(getText(R.string.gpu_title)));
@@ -469,6 +519,10 @@ public final class SetupActivity extends Activity {
         int color = gpu == Gpu.Probe.YES || gpu == Gpu.Probe.APPS ? GREEN
                 : gpu == Gpu.Probe.EXPERIMENTAL ? BLUE : AMBER;
         item(R.string.gpu_title, getString(what), color);
+        if (gpuAnswered) {  // the answer came while the step was open
+            gpuAnswered = false;
+            body.announceForAccessibility(getString(what));
+        }
         if (gpu == Gpu.Probe.NO_HOST || gpu == Gpu.Probe.REFUSED) {
             if (Device.current(this) == Device.PHONE) text(body, getString(R.string.gpu_camera_unavailable), 14, GREY);
             String detail = Gpu.probeDetail(this, gpu);
@@ -520,6 +574,14 @@ public final class SetupActivity extends Activity {
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("adb", Setup.PHANTOM_ADB_COMMANDS));
                 copy.setText(R.string.phantom_copied);
                 copy.announceForAccessibility(copy.getText());
+            });
+            button(row, getString(R.string.phantom_share), v -> {
+                try {
+                    startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, Setup.PHANTOM_ADB_COMMANDS), getString(R.string.phantom_share)));
+                } catch (RuntimeException ignored) {
+                    // no app to share with
+                }
             });
             button(row, getString(R.string.phantom_did_adb), v -> {
                 Setup.phantomLiftedWithAdb(this);
@@ -769,6 +831,7 @@ public final class SetupActivity extends Activity {
         head.setPadding(dp(16), dp(16), dp(16), dp(14));
         TextView mark = new TextView(this);
         mark.setText("!");
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);  // the title says it
         mark.setTextColor(AMBER);
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
@@ -796,10 +859,46 @@ public final class SetupActivity extends Activity {
         card.addView(head);
     }
 
+    /**
+     * The screen reader step (shown while one is on): Direct Touch, with the routes to turn it on,
+     * VoiceOver, the ways to reach Home and the side button, and the keyboard.
+     */
+    private void access() {
+        title.setText(getText(R.string.access_step_title));
+        text(body, getText(R.string.access_step_body), 16, WHITE);
+        if (SandFlyDirectTouch.enabled(this)) {
+            item(R.string.settings_direct_touch, getString(R.string.access_step_sandfly), GREEN);
+        } else if (Build.VERSION.SDK_INT < 30) {
+            item(R.string.settings_direct_touch, getString(R.string.settings_direct_touch_unsupported), AMBER);
+        } else if (ScreenReader.directTouchEnabled(this)) {
+            item(R.string.settings_direct_touch, getString(R.string.access_step_service_on), GREEN);
+        } else {
+            item(R.string.settings_direct_touch, getString(R.string.access_step_service_off), AMBER);
+            LinearLayout row = new LinearLayout(this);
+            button(row, getString(R.string.direct_touch_open_settings), v -> open(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            button(row, getString(R.string.access_step_app_info), v -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", getPackageName(), null)));
+                } catch (RuntimeException e) {
+                    open(Settings.ACTION_SETTINGS);
+                }
+            });
+            body.addView(row);
+            text(body, getText(R.string.access_step_restricted), 14, GREY);
+        }
+        item(R.string.settings_voiceover, getString(ScreenReader.prefs(this).getBoolean(ScreenReader.VOICEOVER, true)
+                ? R.string.access_step_voiceover_on : R.string.access_step_voiceover_off), GREEN);
+        item(R.string.nav_title, getString(R.string.access_step_actions), BLUE);
+        if (getResources().getConfiguration().keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS)
+            item(R.string.settings_keyboard, getString(R.string.access_step_keyboard), BLUE);
+    }
+
     private void firstBoot() {
         title.setText(words(getText(R.string.first_boot_title)));
         boolean mac = Device.current(this) == Device.MAC;
         text(body, getText(mac ? R.string.first_boot_body_mac : R.string.first_boot_body), 16, WHITE);
+        if (!mac && ScreenReader.on(this)) text(body, getText(R.string.first_boot_screen_reader), 16, WHITE);
         boolean firmware = Kernel.hasFirmware(this);
         if (!firmware) text(body, getString(R.string.first_boot_no_firmware), 15, RED);
         next.setText(words(getText(R.string.first_boot_start)));

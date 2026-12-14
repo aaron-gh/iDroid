@@ -45,10 +45,12 @@ final class GuestClipboard {
                 }).show();
     }
 
-    private static void whenFocused(Consumer<MainActivity> action) {
-        expiresAt = SystemClock.elapsedRealtime() + 15000;
+    /** Runs action when the iOS window next has focus: within 15 s, or 45 s with a screen reader on. */
+    private static void whenFocused(android.content.Context c, Consumer<MainActivity> action) {
+        long wait = ScreenReader.on(c) ? 45000 : 15000;
+        expiresAt = SystemClock.elapsedRealtime() + wait;
         pending = action;
-        ui.postDelayed(expire, 15000);
+        ui.postDelayed(expire, wait);
     }
 
     static void onPanelFocus(MainActivity panel) {
@@ -72,7 +74,7 @@ final class GuestClipboard {
             return;
         }
         // 设置快捷方式使用独立任务。先展示客体，让用户确认 iOS 粘贴提示。
-        whenFocused(panel -> transfer(panel, false));
+        whenFocused(a, panel -> transfer(panel, false));
         if (a instanceof MainActivity) {
             if (a.hasWindowFocus()) onPanelFocus((MainActivity) a);
         } else {
@@ -103,7 +105,7 @@ final class GuestClipboard {
             final int count = result;
             ui.post(() -> {
                 if (!toGuest && count > HEADER) {
-                    whenFocused(panel -> {
+                    whenFocused(a, panel -> {
                         panel.getSystemService(ClipboardManager.class).setPrimaryClip(
                                 ClipData.newPlainText("iOS", new String(reply, HEADER,
                                         count - HEADER, StandardCharsets.UTF_8)));

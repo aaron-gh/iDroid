@@ -50,4 +50,24 @@
     <string name="nav_direct_touch_on">开启直接触控</string>
     <string name="nav_direct_touch_now_off">直接触控已关闭</string>
     <string name="nav_direct_touch_now_on">直接触控已开启</string>
+    <string name="access_side_button_hold">按住侧边按钮</string>
+    <string name="access_accessibility_shortcut">辅助功能快捷键</string>
+    <string name="access_restart">重启 iOS</string>
+    <string name="settings_accessibility_audio">iOS 音频使用无障碍音量</string>
+    <string name="settings_accessibility_audio_detail">屏幕阅读器开启时，iOS 音频（包括旁白）以 Android 的无障碍音量播放。下次打开 iDroid 时生效。</string>
+    <string name="access_panel_still_starting">iOS 仍在启动</string>
+    <string name="access_no_screen_reader">无法配合屏幕阅读器使用</string>
+    <string name="phantom_share">分享命令</string>
+    <string name="access_step_title">屏幕阅读器</string>
+    <string name="access_step_body">这些设置让 iOS 可以配合屏幕阅读器使用。之后可在“设置”的“无障碍”中更改。</string>
+    <string name="access_step_sandfly">SandFly 为 iDroid 设置直接触控。iOS 屏幕上的触摸发送给 iOS。</string>
+    <string name="access_step_service_on">已开启。iOS 屏幕上的触摸发送给 iOS。</string>
+    <string name="access_step_service_off">已关闭。在无障碍设置中开启“iDroid 直接触控”，iOS 屏幕上的触摸才会发送给 iOS，而不是屏幕阅读器。</string>
+    <string name="access_step_app_info">应用信息</string>
+    <string name="access_step_restricted">如果无法开启该服务：应用信息，然后“更多选项”，然后“允许受限制的设置”。</string>
+    <string name="access_step_voiceover_on">iOS 从首次启动起开启旁白。</string>
+    <string name="access_step_voiceover_off">iDroid 不会开启旁白。</string>
+    <string name="access_step_actions">iOS 屏幕上的快捷操作按钮仍由屏幕阅读器处理，包含主屏幕、App 切换器、侧边按钮、控制中心和设置。屏幕阅读器对 iOS 屏幕的操作菜单中也有这些命令。</string>
+    <string name="access_step_keyboard">硬件键盘的按键发送给 iOS，包括旁白键盘命令。使用 SandFly 时，请为 iDroid 开启按键直通。</string>
+    <string name="first_boot_screen_reader">使用屏幕阅读器时，可通过快捷操作按钮或屏幕阅读器对 iOS 屏幕的操作菜单使用主屏幕、App 切换器和侧边按钮。</string>
 </resources>

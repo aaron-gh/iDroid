@@ -35,6 +35,8 @@ public final class MainActivity extends Activity {
     private VolumeLink volume;          // iOS's volume, for the phone's media volume
     private android.media.AudioManager audio;
     private int maxVolume;
+    /** The Android stream iOS's volume follows: media, or accessibility (ScreenReader.ACCESSIBILITY_AUDIO). */
+    private int volumeStream = android.media.AudioManager.STREAM_MUSIC;
     private float guestVolume = -1;  // iOS's, the last said
     private volatile float sentVolume = -1;   // what the phone last told the guest
     private volatile long guestAt;   // when iOS's last came
@@ -189,7 +191,7 @@ public final class MainActivity extends Activity {
         panel.setLink(link);
         if (device.ios()) {
             directTouch = new DirectTouch(this, panel);
-            panel.onAccessChange(directTouch::update);
+            panel.onAccessChange(this::onPanelChange);
             keyboard = new IosKeyboard(this, panel);
         }
         if (device.ios()) LocationLink.ask(this);  // where it is, for iOS's Location Services (asked once)
@@ -210,7 +212,10 @@ public final class MainActivity extends Activity {
         else if (Build.VERSION.SDK_INT >= 33) takeBack();
         if (!watch) Installer.recover(this);
         if (savedInstanceState == null) Installer.handle(this, getIntent());  // IPA files (InstallActivity)
-        if (device == Device.PHONE) quickActions = new GuestQuickActions(this, panel);
+        if (device.ios()) {
+            quickActions = new GuestQuickActions(this, panel);
+            panel.setAccessibilityDelegate(new PanelActions(this, panel, quickActions));
+        }
         if (savedInstanceState == null) handleQuickActions(getIntent());
         UpdateCheck.onLaunch(this);  // a newer release on GitHub: offered in a dialog
     }
@@ -640,21 +645,18 @@ public final class MainActivity extends Activity {
         super.onPause();
     }
 
-    // The volume keys are the iPhone's. Both held together are its screenshot: the side button
+    // The volume keys are the iPhone's. Both pressed together are its screenshot: the side button
     // with volume up (this device's power key is Android's, which no app is given). As the
-    // second goes down, iOS has volume down let go (with volume up and the side button it would
-    // be the emergency slider) and the side button pressed; as either comes up, the side button
-    // and volume up are let go, and nothing more is sent until both are up.
+    // second goes down, iOS has volume down let go and the side button and volume up pressed for
+    // CHORD_TAP_MS, then let go: never held, so that holding both keys for Android's
+    // accessibility shortcut does not reach iOS's power-off and Emergency SOS slider. Nothing
+    // more is sent until both keys are up.
+    private static final long CHORD_TAP_MS = 150;
     private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
 
     private void volumeKey(boolean up, boolean down) {
         if (up) volUpHeld = down; else volDownHeld = down;
         if (chord) {
-            if (!down && iosVolUp) {
-                link.key(PanelLink.USAGE_POWER, false);
-                link.key(PanelLink.USAGE_VOLUME_UP, false);
-                iosVolUp = false;
-            }
             if (!volUpHeld && !volDownHeld) chord = false;
             return;
         }
@@ -663,8 +665,13 @@ public final class MainActivity extends Activity {
             if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
             iosVolDown = false;
             if (!iosVolUp) link.key(PanelLink.USAGE_VOLUME_UP, true);
-            iosVolUp = true;
+            iosVolUp = false;
             link.key(PanelLink.USAGE_POWER, true);
+            final PanelLink tapLink = link;
+            volumeHandler.postDelayed(() -> {
+                tapLink.key(PanelLink.USAGE_POWER, false);
+                tapLink.key(PanelLink.USAGE_VOLUME_UP, false);
+            }, CHORD_TAP_MS);
             return;
         }
         link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, down);
@@ -694,6 +701,44 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private android.widget.LinearLayout failureBar;  // Restart and Settings, while a boot has failed
+
+    /** After the panel's state changes (main thread): Direct Touch, and the failure buttons. */
+    private void onPanelChange() {
+        if (directTouch != null) directTouch.update();
+        boolean failed = panel.failed();
+        if (failed && failureBar == null) {
+            android.view.ViewGroup content = findViewById(android.R.id.content);
+            if (content == null) return;
+            Ui ui = new Ui(this);
+            failureBar = new android.widget.LinearLayout(this);
+            failureBar.setGravity(android.view.Gravity.CENTER);
+            failureBar.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(32));
+            android.widget.Button restart = ui.button(failureBar, getString(R.string.access_restart), v -> restartAfterFailure());
+            ui.primary(restart);
+            ui.button(failureBar, getString(R.string.settings_title),
+                    v -> startActivity(new android.content.Intent(this, SettingsActivity.class)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)));
+            content.addView(failureBar, new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM));
+        }
+        if (failureBar != null) failureBar.setVisibility(failed ? View.VISIBLE : View.GONE);
+    }
+
+    /** Boots the current system again after a failed boot. */
+    private void restartAfterFailure() {
+        if (failureBar != null) failureBar.setVisibility(View.GONE);
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            Kernel.switchTo(app, Device.current(app));
+            Kernel.boot(app);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) recreate();
+            });
+        }, "restart after failure").start();
+    }
+
     /** True when touches on the iOS screen can go to iOS while a screen reader is on (DirectTouch). */
     boolean directTouchAvailable() {
         return directTouch != null && directTouch.available();
@@ -711,7 +756,11 @@ public final class MainActivity extends Activity {
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
-        final AudioLink startSound = new AudioLink();
+        boolean accessibilityAudio = Device.current(this).ios() && ScreenReader.accessibilityAudio(this);
+        volumeStream = accessibilityAudio ? android.media.AudioManager.STREAM_ACCESSIBILITY
+                : android.media.AudioManager.STREAM_MUSIC;
+        maxVolume = Math.max(1, audio.getStreamMaxVolume(volumeStream));
+        final AudioLink startSound = new AudioLink(accessibilityAudio);
         sound = startSound;
         syncMacDisplay();
         new Thread(() -> {  // (it looks for a running system over the network first)
@@ -801,7 +850,7 @@ public final class MainActivity extends Activity {
         @Override
         public void run() {
             panel.sampleFrames();
-            float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
+            float v = audio.getStreamVolume(volumeStream) / (float) maxVolume;
             boolean landing = android.os.SystemClock.uptimeMillis() - guestAt < 1500;
             if (!landing && (sentVolume < 0 || Math.abs(v - sentVolume) > 0.5f / maxVolume)) {
                 sentVolume = v;
@@ -829,7 +878,7 @@ public final class MainActivity extends Activity {
 
     /** Seeds macOS with Android's current media volume whenever the volume link connects. */
     private void syncMacVolume() {
-        float v = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) maxVolume;
+        float v = audio.getStreamVolume(volumeStream) / (float) maxVolume;
         sentVolume = v;
         VolumeLink l = volume;
         if (l != null) l.set(v);
@@ -853,8 +902,8 @@ public final class MainActivity extends Activity {
         int step = Math.round(v * maxVolume);
         if (step < 0) step = 0;
         if (step > maxVolume) step = maxVolume;
-        if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) != step)
-            audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, step, 0);
+        if (audio.getStreamVolume(volumeStream) != step)
+            audio.setStreamVolume(volumeStream, step, 0);
     }
 
     @Override

@@ -62,4 +62,24 @@
     <string name="nav_direct_touch_on">Turn on Direct Touch</string>
     <string name="nav_direct_touch_now_off">Direct Touch off</string>
     <string name="nav_direct_touch_now_on">Direct Touch on</string>
+    <string name="access_side_button_hold">Hold side button</string>
+    <string name="access_accessibility_shortcut">Accessibility Shortcut</string>
+    <string name="access_restart">Restart iOS</string>
+    <string name="settings_accessibility_audio">iOS audio on accessibility volume</string>
+    <string name="settings_accessibility_audio_detail">While a screen reader is on, iOS audio, including VoiceOver, plays at Android\'s accessibility volume. Applies the next time iDroid opens.</string>
+    <string name="access_panel_still_starting">iOS still starting</string>
+    <string name="access_no_screen_reader">Not usable with a screen reader</string>
+    <string name="phantom_share">Share commands</string>
+    <string name="access_step_title">Screen reader</string>
+    <string name="access_step_body">These settings make iOS usable with a screen reader. They can be changed later in Settings, Accessibility.</string>
+    <string name="access_step_sandfly">SandFly sets Direct Touch for iDroid. Touches on the iOS screen go to iOS.</string>
+    <string name="access_step_service_on">On. Touches on the iOS screen go to iOS.</string>
+    <string name="access_step_service_off">Off. Turn on iDroid Direct Touch in Accessibility settings, so that touches on the iOS screen go to iOS instead of the screen reader.</string>
+    <string name="access_step_app_info">App info</string>
+    <string name="access_step_restricted">If the service cannot be turned on: App info, then More options, then Allow restricted settings.</string>
+    <string name="access_step_voiceover_on">VoiceOver is on in iOS from the first boot.</string>
+    <string name="access_step_voiceover_off">VoiceOver is not turned on by iDroid.</string>
+    <string name="access_step_actions">The quick actions button on the iOS screen stays with the screen reader. It has Home, App Switcher, the side button, Control Center and Settings. The same commands are in the screen reader\'s actions for the iOS screen.</string>
+    <string name="access_step_keyboard">Keys from the hardware keyboard go to iOS, including VoiceOver keyboard commands. With SandFly, turn on passing keys for iDroid.</string>
+    <string name="first_boot_screen_reader">With a screen reader, use the quick actions button or the screen reader\'s actions on the iOS screen for Home, App Switcher and the side button.</string>
 </resources>

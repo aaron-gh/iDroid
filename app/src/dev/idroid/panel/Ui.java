@@ -343,6 +343,81 @@ final class Ui {
         if (android.os.Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
     }
 
+    /**
+     * Keeps screen reader focus on the same control when a page is built again: records the
+     * label of the last view in {@code root} that took accessibility focus, and after a rebuild
+     * moves focus to the view with that label. A label is a view's content description, or the
+     * first text in it.
+     */
+    static final class FocusMemory {
+        private final android.view.ViewGroup root;
+        private String key;
+
+        FocusMemory(android.view.ViewGroup root) {
+            this.root = root;
+            root.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override
+                public boolean onRequestSendAccessibilityEvent(android.view.ViewGroup host, View child,
+                                                               android.view.accessibility.AccessibilityEvent event) {
+                    if (event.getEventType() == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) {
+                        CharSequence d = event.getContentDescription();
+                        if (d == null && !event.getText().isEmpty()) d = event.getText().get(0);
+                        key = d == null ? null : d.toString();
+                    }
+                    return super.onRequestSendAccessibilityEvent(host, child, event);
+                }
+            });
+        }
+
+        /** Forgets the control: a new page starts at its title. */
+        void clear() {
+            key = null;
+        }
+
+        /** After a rebuild: focus to the control with the recorded label, if there is one. */
+        void restore() {
+            final String want = key;
+            if (want == null) return;
+            root.post(() -> {
+                View v = find(root, want);
+                if (v != null) v.performAccessibilityAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+            });
+        }
+
+        private static View find(View v, String want) {
+            if (!v.isShown() || v.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) return null;
+            boolean actionable = v.isClickable() || v.isLongClickable() || v.isFocusable() || v instanceof TextView;
+            if (actionable && v.getImportantForAccessibility() != View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    && want.equals(label(v))) return v;
+            if (v.isClickable() || !(v instanceof android.view.ViewGroup)) return null;
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View found = find(g.getChildAt(i), want);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        private static String label(View v) {
+            if (v.getContentDescription() != null) return v.getContentDescription().toString();
+            if (v instanceof TextView) {
+                CharSequence t = ((TextView) v).getText();
+                return t == null ? null : t.toString();
+            }
+            if (v instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) {
+                    View c = g.getChildAt(i);
+                    if (c.getImportantForAccessibility() == View.IMPORTANT_FOR_ACCESSIBILITY_NO) continue;
+                    String l = label(c);
+                    if (l != null && !l.isEmpty()) return l;
+                }
+            }
+            return null;
+        }
+    }
+
     /** Gives a view that acts as a button (a glyph in a TextView) the button role. */
     static void buttonRole(View v) {
         v.setAccessibilityDelegate(new View.AccessibilityDelegate() {

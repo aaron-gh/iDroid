@@ -58,7 +58,7 @@ final class GuestQuickActions {
     }
 
     private void updateButton() {
-        boolean show = active && !restarting && dialog == null && prefs.getBoolean(QuickButton.ENABLED, false);
+        boolean show = active && !restarting && dialog == null && QuickButton.enabled(activity, prefs);
         if (show && floating == null) {
             floating = new QuickButton(activity, prefs, background(24, 0xbc586273, 0xcc19212d), this::show, panel::home);
             floating.attach(activity.findViewById(android.R.id.content));
@@ -165,6 +165,28 @@ final class GuestQuickActions {
             if (panel.backStart(0, panel.getHeight() / 2f)) panel.backEnd(true);
         });
         button(navigation, R.drawable.ic_tray_switcher, R.string.nav_switcher, panel::appSwitcher);
+        ImageButton side = button(navigation, R.drawable.nav_side_button, R.string.access_side_button,
+                () -> panel.sideButton(1, 0));
+        side.setOnLongClickListener(v -> { close(); panel.sideButton(1, 1500); return true; });
+        side.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                        activity.getString(R.string.access_side_button_hold)));
+                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        R.id.access_accessibility_shortcut, activity.getString(R.string.access_accessibility_shortcut)));
+            }
+
+            @Override
+            public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+                if (action != R.id.access_accessibility_shortcut) return super.performAccessibilityAction(host, action, args);
+                close();
+                panel.sideButton(3, 0);
+                return true;
+            }
+        });
         LinearLayout top = row(box);
         button(top, R.drawable.nav_assist, R.string.nav_enable_assist, () -> guest('E'));
         ImageButton control = button(top, R.drawable.nav_control, R.string.nav_control, () -> guest('C'));
@@ -185,17 +207,15 @@ final class GuestQuickActions {
         if (Build.VERSION.SDK_INT >= 34)
             button(row(box), R.drawable.nav_output, R.string.nav_output, this::mediaOutput);
         LinearLayout bottom = row(box);
-        button(bottom, R.drawable.nav_switch, R.string.nav_switch,
+        ImageButton settings = button(bottom, R.drawable.nav_switch, R.string.nav_switch,
                 () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+        settings.setContentDescription(activity.getString(R.string.settings_title));  // it opens Settings
         bottom.addView(new HoldPower(), cell());
         if (activity.directTouchAvailable()) {
             boolean on = ScreenReader.directTouchWanted(activity);
             LinearLayout access = row(box);
-            button(access, R.drawable.nav_direct_touch, on ? R.string.nav_direct_touch_off : R.string.nav_direct_touch_on, () -> {
-                ScreenReader.prefs(activity).edit().putBoolean(ScreenReader.DIRECT_TOUCH, !on).apply();
-                panel.announceForAccessibility(activity.getString(on ? R.string.nav_direct_touch_now_off
-                        : R.string.nav_direct_touch_now_on));
-            });
+            button(access, R.drawable.nav_direct_touch, on ? R.string.nav_direct_touch_off : R.string.nav_direct_touch_on,
+                    () -> PanelActions.toggleDirectTouch(activity, panel));
         }
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(box);
@@ -236,7 +256,8 @@ final class GuestQuickActions {
 
         HoldPower() {
             super(activity);
-            setContentDescription(activity.getString(R.string.nav_restart));
+            setContentDescription(activity.getString(R.string.access_restart));  // a click confirms in a dialog
+            setTooltipText(activity.getString(R.string.nav_restart));
             setScaleType(ScaleType.CENTER);
             setBackground(background(17, 0x666f4248, 0x60382026));
             setImageResource(R.drawable.nav_restart);

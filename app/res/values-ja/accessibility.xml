@@ -50,4 +50,24 @@
     <string name="nav_direct_touch_on">ダイレクトタッチをオン</string>
     <string name="nav_direct_touch_now_off">ダイレクトタッチはオフです</string>
     <string name="nav_direct_touch_now_on">ダイレクトタッチはオンです</string>
+    <string name="access_side_button_hold">サイドボタンを長押し</string>
+    <string name="access_accessibility_shortcut">ユーザー補助のショートカット</string>
+    <string name="access_restart">iOS を再起動</string>
+    <string name="settings_accessibility_audio">iOS のオーディオをユーザー補助の音量で</string>
+    <string name="settings_accessibility_audio_detail">スクリーンリーダーがオンのとき、VoiceOver を含む iOS のオーディオを Android のユーザー補助の音量で再生します。次に iDroid を開いたときに適用されます。</string>
+    <string name="access_panel_still_starting">iOS はまだ起動中</string>
+    <string name="access_no_screen_reader">スクリーンリーダーでは使用できません</string>
+    <string name="phantom_share">コマンドを共有</string>
+    <string name="access_step_title">スクリーンリーダー</string>
+    <string name="access_step_body">これらの設定で、iOS をスクリーンリーダーで使えるようにします。あとで「設定」の「アクセシビリティ」で変更できます。</string>
+    <string name="access_step_sandfly">SandFly が iDroid のダイレクトタッチを設定します。iOS 画面へのタッチは iOS に送られます。</string>
+    <string name="access_step_service_on">オン。iOS 画面へのタッチは iOS に送られます。</string>
+    <string name="access_step_service_off">オフ。ユーザー補助の設定で「iDroid ダイレクトタッチ」をオンにすると、iOS 画面へのタッチがスクリーンリーダーではなく iOS に送られます。</string>
+    <string name="access_step_app_info">アプリ情報</string>
+    <string name="access_step_restricted">サービスをオンにできない場合：アプリ情報、「その他のオプション」、「制限付き設定を許可」の順に選択します。</string>
+    <string name="access_step_voiceover_on">iOS では最初の起動から VoiceOver がオンです。</string>
+    <string name="access_step_voiceover_off">iDroid は VoiceOver をオンにしません。</string>
+    <string name="access_step_actions">iOS 画面のクイックアクションボタンはスクリーンリーダーで操作できます。ホーム、Appスイッチャー、サイドボタン、コントロールセンター、設定があります。同じコマンドは iOS 画面に対するスクリーンリーダーのアクションにもあります。</string>
+    <string name="access_step_keyboard">ハードウェアキーボードのキーは、VoiceOver のキーボードコマンドも含めて iOS に送られます。SandFly では、iDroid へのキーの受け渡しをオンにしてください。</string>
+    <string name="first_boot_screen_reader">スクリーンリーダーでは、クイックアクションボタンか iOS 画面に対するスクリーンリーダーのアクションで、ホーム、Appスイッチャー、サイドボタンを使えます。</string>
 </resources>

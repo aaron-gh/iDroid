@@ -36,6 +36,7 @@ final class DirectTouch {
     private final int[] at = new int[2];
     private final Rect r = new Rect();
     private final SandFlyDirectTouch sandFly;
+    private boolean regionOn;  // the last region was not empty
 
     DirectTouch(Activity activity, PanelView panel) {
         this.activity = activity;
@@ -86,6 +87,13 @@ final class DirectTouch {
             View content = activity.findViewById(android.R.id.content);
             if (content != null) exclude(content, region);
         }
+        boolean on = !region.isEmpty();
+        if (on != regionOn && !sandFly.connected() && DirectTouchService.connected()) {
+            // SandFly announces its own changes; for the service, a tick marks them.
+            panel.performHapticFeedback(on ? android.view.HapticFeedbackConstants.CONFIRM
+                    : android.view.HapticFeedbackConstants.REJECT);
+        }
+        regionOn = on;
         if (sandFly.connected()) {
             sandFly.send(rects(region));
             DirectTouchService.setRegion(display, new Region());
