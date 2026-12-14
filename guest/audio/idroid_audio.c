@@ -136,16 +136,21 @@ static const AudioStreamBasicDescription kStereoFormat = {
 static AudioStreamBasicDescription gSpeakerFormat;
 static pthread_once_t gSpeakerFormatOnce = PTHREAD_ONCE_INIT;
 
+// The speaker's stream is 32-bit float, as the speaker DSP graph audiomxd hosts on it processes:
+// with 16-bit samples each block's byte size came to half the frames the graph expects, and the
+// graph failed every block ('frm!', "fromByteSize...") with a C++ exception unwound through dyld.
+// DoIOOperation converts to the host link's 16-bit stereo.
 static void init_speaker_format(void) {
   gSpeakerFormat = kStereoFormat;
+  gSpeakerFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
+  gSpeakerFormat.mBitsPerChannel = 32;
   char machine[64] = {0};
   size_t len = sizeof machine - 1;
-  if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0 && strncmp(machine, "iPad", 4) == 0) {
+  if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0 && strncmp(machine, "iPad", 4) == 0)
     gSpeakerChannels = 4;
-    gSpeakerFormat.mChannelsPerFrame = 4;
-    gSpeakerFormat.mBytesPerFrame = 4 * 2;
-    gSpeakerFormat.mBytesPerPacket = 4 * 2;
-  }
+  gSpeakerFormat.mChannelsPerFrame = gSpeakerChannels;
+  gSpeakerFormat.mBytesPerFrame = gSpeakerChannels * 4;
+  gSpeakerFormat.mBytesPerPacket = gSpeakerChannels * 4;
 }
 
 static const AudioStreamBasicDescription* speaker_format(void) {
@@ -1029,29 +1034,30 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   }
 #else
   if (!mainBuffer || frames == 0) return kAudioHardwareNoError;
-  if (gSpeakerChannels == kChannels) {
-    // The mix, in the stream's format. A write that is not taken (nobody reads fast enough)
-    // is a cycle lost: this thread does not wait.
-    write(gSpeaker, mainBuffer, (size_t)frames * kBytesPerFrame);
-  } else {
-    // Downmix 4-channel speaker DSP output to 2-channel stereo for /dev/idroid-audio.
-    // On 2-speaker iPads (e.g. iPad mini 6) the DSP graph writes stereo to channels 0/1
-    // and zeros to 2/3; summing pairs with saturation preserves full amplitude there and
-    // combines woofer/tweeter pairs on 4-speaker iPads without attenuation.
-    const int16_t* src = (const int16_t*)mainBuffer;
-    int16_t stereo[512 * kChannels];
-    UInt32 done = 0;
-    while (done < frames) {
-      UInt32 chunk = frames - done;
-      if (chunk > 512) chunk = 512;
-      const int16_t* in = src + (size_t)done * gSpeakerChannels;
-      for (UInt32 i = 0; i < chunk; ++i) {
-        stereo[i * 2 + 0] = clamp_s16((int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 2]);
-        stereo[i * 2 + 1] = clamp_s16((int32_t)in[i * 4 + 1] + (int32_t)in[i * 4 + 3]);
+  // The float mix to 16-bit stereo for /dev/idroid-audio. Four channels (an iPad's speaker
+  // graph) are summed in pairs: on 2-speaker iPads (e.g. iPad mini 6) the graph writes
+  // stereo to channels 0/1 and zeros to 2/3, and 4-speaker iPads' woofer/tweeter pairs
+  // combine without attenuation. A write that is not taken (nobody reads fast enough) is a
+  // cycle lost: this thread does not wait.
+  const Float32* src = (const Float32*)mainBuffer;
+  const UInt32 ch = gSpeakerChannels;
+  int16_t stereo[512 * kChannels];
+  UInt32 done = 0;
+  while (done < frames) {
+    UInt32 chunk = frames - done;
+    if (chunk > 512) chunk = 512;
+    const Float32* in = src + (size_t)done * ch;
+    for (UInt32 i = 0; i < chunk; ++i) {
+      float l = in[i * ch + 0], r = in[i * ch + 1];
+      if (ch == 4) {
+        l += in[i * 4 + 2];
+        r += in[i * 4 + 3];
       }
-      if (write(gSpeaker, stereo, (size_t)chunk * kBytesPerFrame) < 0) break;
-      done += chunk;
+      stereo[i * 2 + 0] = clamp_s16((int32_t)(l * 32767.0f));
+      stereo[i * 2 + 1] = clamp_s16((int32_t)(r * 32767.0f));
     }
+    if (write(gSpeaker, stereo, (size_t)chunk * kBytesPerFrame) < 0) break;
+    done += chunk;
   }
 #endif
   return kAudioHardwareNoError;
