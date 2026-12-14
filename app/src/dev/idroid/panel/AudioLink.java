@@ -36,8 +36,12 @@ final class AudioLink {
     private static final int TARGET_MS = 25;
     /** Requested track capacity, subject to Android's minimum. */
     private static final int BUFFER_MS = 60;
-    /** Discard oldest queued stream frames if total lag exceeds this threshold. */
-    private static final int MAX_LAG_MS = 120;
+    /**
+     * Discard oldest queued stream frames if total lag exceeds this threshold. Each underrun
+     * re-primes TARGET_MS of silence that nothing takes back, so the queue climbs to this bound
+     * and stays there: every sound, VoiceOver's included, is that much later.
+     */
+    private static final int MAX_LAG_MS = 60;
     /** Upper bound on reported audio-to-haptic sync delay. */
     private static final int MAX_SYNC_MS = 250;
     /** Conservative initial HAL output latency estimate until AudioTrack.getTimestamp locks in. */
