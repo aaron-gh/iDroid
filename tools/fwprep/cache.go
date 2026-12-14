@@ -63,7 +63,8 @@ func cbz64(from uint64, n uint32, to uint64) uint32 {
 // Code patches, by unslid address (a patch already made is left; expect, where given, is
 // what must be there otherwise, and so is what sum is of: the way to check the firmware's
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
-// a prepared cache.
+// a prepared cache. These are iOS 27.2.1's (24B156); codePatches24C69 has the same patches for
+// iOS 27.3, and a new patch goes into both.
 var codePatches = []codePatch{
 	// QuartzCore: no Metal device exists, so the window server composites in software.
 	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
@@ -120,8 +121,8 @@ var codePatches = []codePatch{
 		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
 	// PosterBoard _imageForView: builds CARenderer options with a Metal command
 	// queue. Without a device that queue is nil and NSDictionary raises (#1343).
-	{addr: posterPC, cpuSubcache: ".36", sum: "b0231dcf2ed0a506533eed70b809c2644cbfa6f3719e1a3270c6dd7bf5f69915",
-		words: posterSnapshot()},
+	{addr: poster24B156.pc, cpuSubcache: ".36", sum: "b0231dcf2ed0a506533eed70b809c2644cbfa6f3719e1a3270c6dd7bf5f69915",
+		words: posterSnapshot(poster24B156)},
 	// _FBSSnapshot: request standard gamut (mov w2, #0 for
 	// kCASnapshotFormatWideGamut). The software window server fails to
 	// render the wide surface, leaving a transparent but cacheable image.
@@ -138,15 +139,47 @@ var codePatches = []codePatch{
 		words: []uint32{0xB00D5948, 0x91338108}},
 }
 
-const posterPC = 0x222D56470
+// What the PosterBoard patch calls, in one build's cache: the UIKit functions, the objc_msgSend
+// stubs and copies within a branch's reach, and the selector renderInContext:.
+type posterAddrs struct {
+	pc, begin, current, layer, renderInContext, msgSend, image, claim, end, release, ret uint64
+}
 
-// 24B156 PBFHomeScreenPreviewImageBuilder holds the view in x24, its scale in
-// d8 and its pixel dimensions in d9/d10. Draw its layer into a UIKit bitmap
+var poster24B156 = posterAddrs{
+	pc:              0x222D56470,
+	begin:           0x184AE2858, // UIGraphicsBeginImageContextWithOptions
+	current:         0x1847FD4B8, // UIGraphicsGetCurrentContext
+	layer:           0x228006900, // objc_msgSend stub for layer
+	renderInContext: 0x1F54430A6,
+	msgSend:         0x228000800,
+	image:           0x184AE2860, // UIGraphicsGetImageFromCurrentImageContext
+	claim:           0x22813F330, // objc_claimAutoreleasedReturnValue stub
+	end:             0x1849505FC, // UIGraphicsEndImageContext
+	release:         0x22813F3D0, // objc_release_x24 stub
+	ret:             0x222D566B4,
+}
+
+var poster24C69 = posterAddrs{
+	pc:              0x21F7971A0,
+	begin:           0x184B2F188,
+	current:         0x18483E54C,
+	layer:           0x220001B40,
+	renderInContext: 0x1F636F1D0,
+	msgSend:         0x220000800,
+	image:           0x184B2F190,
+	claim:           0x220101260,
+	end:             0x18499836C,
+	release:         0x2200F6BA0,
+	ret:             0x21F7973E4,
+}
+
+// PBFHomeScreenPreviewImageBuilder holds the view in x24, its scale in
+// d8 and its pixel dimensions in d9/d10 (24B156 and 24C69). Draw its layer into a UIKit bitmap
 // at that scale. Hand the retained UIImage in x28 to the usual return path.
 // API names and calling conventions from UIKit, QuartzCore and the arm64 ABI.
-func posterSnapshot() []uint32 {
+func posterSnapshot(p posterAddrs) []uint32 {
 	var w []uint32
-	pc := func() uint64 { return posterPC + 4*uint64(len(w)) }
+	pc := func() uint64 { return p.pc + 4*uint64(len(w)) }
 	emit := func(words ...uint32) { w = append(w, words...) }
 	addr := func(r uint32, a uint64) { // adrp + add
 		d := uint32((a >> 12) - (pc() >> 12))
@@ -161,20 +194,51 @@ func posterSnapshot() []uint32 {
 		}
 	}
 	emit(0x1E681920, 0x1E681941, 0x1E604102, 0x52800000) // d9/d8, d10/d8, d8, NO
-	call(0x184AE2858)                                    // UIGraphicsBeginImageContextWithOptions
-	call(0x1847FD4B8)                                    // UIGraphicsGetCurrentContext
-	emit(0xAA0003F3, 0xAA1803E0)                         // save context, view
-	call(0x228006900)                                    // layer
+	call(p.begin)
+	call(p.current)
+	emit(0xAA0003F3, 0xAA1803E0) // save context, view
+	call(p.layer)
 	emit(0xAA1303E2)
-	addr(1, 0x1F54430A6) // renderInContext:
-	call(0x228000800)    // objc_msgSend
-	call(0x184AE2860)    // UIGraphicsGetImageFromCurrentImageContext
-	call(0x22813F330)    // objc_claimAutoreleasedReturnValue
+	addr(1, p.renderInContext)
+	call(p.msgSend)
+	call(p.image)
+	call(p.claim)
 	emit(0xAA0003FC)
-	call(0x1849505FC) // UIGraphicsEndImageContext
-	call(0x22813F3D0) // objc_release_x24
-	emit(branch(pc(), 0x222D566B4))
+	call(p.end)
+	call(p.release)
+	emit(branch(pc(), p.ret))
 	return w
+}
+
+// The same patches for iOS 27.3 (24C69, iPhone14,7). The code at each place is the
+// 24B156 code at its new address; the words that reach other code reach it at its new
+// address too.
+var codePatches24C69 = []codePatch{
+	{addr: 0x18433CDC4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18433CDC4, 0x1846AE5C4)}},
+	{addr: 0x1846FA02C, words: []uint32{0xD2800000, 0xD65F03C0}},
+	{addr: 0x1CC538FDC, expect: []uint32{0xD503237F}, words: []uint32{cbz64(0x1CC538FDC, 1, 0x1CC571B94)}},
+	// mov x0, x21; mov x1, x20; bl Context::add_surface; b found
+	{addr: 0x18438ABD0, sum: "072d8bf104fb7a973824ad98a1297d36b92f4776f6044efeddc81dfea68dd40d",
+		words: []uint32{0xAA1503E0, 0xAA1403E1, 0x94029951, branch(0x18438ABDC, 0x18438AC08)}},
+	// adrp/ldr x0 from NUSoftwareRenderer's superref (0x1E16A2098), bl objc_alloc's stub,
+	// mov x2, x19, bl initWithOptions:'s stub, b to the Metal branch's tail.
+	{addr: 0x1C0B14120, sum: "75e60decce9b02cf5477f36eab08c8eeb6a93272ed691de0503035b5bf2801d7",
+		words: []uint32{0xD0105C68, 0xF9404D00, 0x95D8EC26, 0xAA1303E2, 0x97D5BE9C, branch(0x1C0B14134, 0x1C0B140FC)}},
+	{addr: 0x1A5DD7D6C, sum: "4c0d54625dce1aea8415f5130841cfedf77f40b634e83484e881b3f891b9c434",
+		words: []uint32{0x948AD11D}}, // bl internalSWContextWithOptions:
+	{addr: 0x1A5DD7BC4, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
+		words: []uint32{0xD503201F}}, // tbz -> nop
+	{addr: 0x18441526C, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
+		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
+	{addr: poster24C69.pc, cpuSubcache: ".34", sum: "8883fbed31b71ad8aa91da985b7f07089b2f5c572e0268f4e7a44347f9820dc3",
+		words: posterSnapshot(poster24C69)},
+	{addr: 0x1A8D589FC, cpuSubcache: ".11", sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+		words: []uint32{0x52800002}},
+	{addr: 0x1B48A8718, cpuSubcache: ".13", sum: "b865a869145b38bce273490037e4eccc06f62811df827899fccdcd55ea4fe5be",
+		words: []uint32{branch(0x1B48A8718, 0x1B4904548)}},
+	// adrp/add x8, UTTypePNG (0x1E0BB8990)
+	{addr: 0x1C74D4620, cpuSubcache: ".17", sum: "be069f3183bbf4d665da31c84a473ed11642d1b8e00df7c355d520f0f4a89ec0",
+		words: []uint32{0x900CB728, 0x91264108}},
 }
 
 var le = binary.LittleEndian
@@ -595,6 +659,7 @@ var macCodePatches = []codePatch{
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
+	phone24C69UUID:                     codePatches24C69,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }
@@ -746,9 +811,25 @@ func saveRestoreFiles(dir string) error {
 }
 
 // The phone and pad have different UIKit addresses. Only the verified phone
-// cache gets these words. As with the watch restore list, ikernel applies
+// caches get these words. As with the watch restore list, ikernel applies
 // them to private mappings, here only when there is no GPU.
-const phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c"
+const (
+	phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c" // iOS 27.2.1 (24B156)
+	phone24C69UUID = "99834770a62c3b378aa4e418cdd0ed4b" // iOS 27.3 (24C69)
+)
+
+// cpuOverlayPatches are the patches whose cpuSubcache words make the CPU overlay of the
+// phone cache with this UUID, or nil.
+func cpuOverlayPatches(uuid string) []codePatch {
+	switch uuid {
+	case phoneCacheUUID:
+		return codePatches
+	case phone24C69UUID:
+		return codePatches24C69
+	}
+	return nil
+}
+
 const cpuFile = "idroid-cpu"
 
 // Also runs on an existing install from fwprep job. Only read the
@@ -765,14 +846,19 @@ func saveCPUOverlay(dir string) error {
 	var uuid [16]byte
 	_, err = f.ReadAt(uuid[:], 0x58)
 	f.Close()
-	if err != nil || hex.EncodeToString(uuid[:]) != phoneCacheUUID {
+	if err != nil {
+		return nil
+	}
+	id := hex.EncodeToString(uuid[:])
+	patches := cpuOverlayPatches(id)
+	if patches == nil {
 		return nil
 	}
 
 	path := filepath.Join(dir, cpuFile)
 	var out strings.Builder
-	fmt.Fprintf(&out, "uuid %s\n", phoneCacheUUID)
-	for _, p := range codePatches {
+	fmt.Fprintf(&out, "uuid %s\n", id)
+	for _, p := range patches {
 		if p.cpuSubcache == "" {
 			continue
 		}
