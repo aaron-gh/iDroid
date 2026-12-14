@@ -163,6 +163,23 @@ host scripts. To add a new patch to the shared cache:
    On a device, point `-patch-only` at
    `root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`.
 
+The patches name addresses of one build's cache: `codePatches` iOS 27.2.1's (24B156),
+`codePatches24C69` iOS 27.3's, chosen by the cache's UUID (`patchesByCache`); a new patch goes
+into each list. ikernel's address tables in `kernel/loader.cpp` have one entry per build too.
+For a new iOS build, extract both builds' caches (`fwprep extract CRYPTEX.dmg.aea DIR
+/System/Library/Caches/com.apple.dyld`) and find each address in the new one:
+
+```sh
+uv run fw/port_cache.py --sum 4 OLD_CACHE NEW_CACHE 0x18434F8C4 literal:0x19F1C62F0 \
+    stub:0x228006900@0x21F7971A0
+```
+
+It matches code by its instructions with the moving operands left out, or by what the code
+around it calls; constants by value; stubs by selector or callee, within a branch's reach of
+the new patch. Words a patch computes from addresses (branches, ADRP pairs) are made again
+from the new ones, and each `sum` is the new build's. Also check the IOMobileFramebuffer swap
+state layout read in `kernel/iokit.cpp` (SwapEnd): it grew in 27.3.
+
 ## Profiling helpers
 
 - `scripts/guest-ps.sh` — runs on device; lists live guest processes with host PID, name,
