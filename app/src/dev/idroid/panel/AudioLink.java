@@ -156,6 +156,8 @@ final class AudioLink {
                 boolean trackActive = false;
                 long drainDeadline = 0;
                 long idleSince = 0;  // keeping the track running on silence since then, or 0
+                long quietSince = 1;  // the stream has been silent since then (latency log), or 0
+                boolean logLatency = Log.isLoggable(LATENCY_TAG, Log.DEBUG);
                 int halLatencyMs = DEFAULT_HAL_MS;
                 while (running) {
                     if (trackActive && carry == 0) {
@@ -240,9 +242,22 @@ final class AudioLink {
                         continue;
                     }
                     if (n < 0) break;
-                    if ((!trackActive || idleSince != 0) && Log.isLoggable(LATENCY_TAG, Log.DEBUG))
-                        Log.d(LATENCY_TAG, "audio " + android.os.SystemClock.uptimeMillis()
-                                + (trackActive ? " running" : " start"));
+                    if (logLatency) {
+                        long now = android.os.SystemClock.uptimeMillis();
+                        if (!trackActive || idleSince != 0)
+                            Log.d(LATENCY_TAG, "audio " + now + (trackActive ? " running" : " start"));
+                        // Sound after at least 150 ms of silence: where a sound starts in the stream.
+                        boolean loud = false;
+                        for (int i = 0; i + 1 < carry + n && !loud; i += 2) {
+                            int v = (short) ((buf[i] & 0xff) | (buf[i + 1] << 8));
+                            loud = v > 300 || v < -300;
+                        }
+                        if (loud && quietSince != 0 && now - quietSince >= 150) {
+                            Log.d(LATENCY_TAG, "sound " + now + " queued " + Math.max(0, written - played) * 1000 / rate + " ms");
+                        }
+                        if (loud) quietSince = 0;
+                        else if (quietSince == 0) quietSince = now;
+                    }
                     idleSince = 0;
                     if (drainDeadline != 0) {
                         drainDeadline = 0;
