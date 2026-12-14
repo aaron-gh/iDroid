@@ -118,8 +118,7 @@ The in-app setup guide checks your device automatically. See
 - **VoiceOver:** while explore by touch or SandFly is on, iOS boots with VoiceOver on.
   **Settings → Accessibility → VoiceOver with screen reader** turns this off.
 - **Direct Touch** (Android 11 and later): touches on the iOS screen go to iOS for VoiceOver
-  gestures while it is shown and focused; the quick actions button stays with the screen
-  reader. With [SandFly](https://github.com/aaron-gh/SandFly), iDroid requests this through
+  gestures while it is shown and focused. With [SandFly](https://github.com/aaron-gh/SandFly), iDroid requests this through
   SandFly's Direct Touch API. With other screen readers, turn on **iDroid Direct Touch** in
   Android's Accessibility settings; if it cannot be turned on, open App info for iDroid, then
   More options, then Allow restricted settings. **Settings → Accessibility → Direct Touch**
@@ -127,7 +126,9 @@ The in-app setup guide checks your device automatically. See
 - **Screen reader actions on the iOS screen:** Home, App Switcher, side button (press, hold,
   Accessibility Shortcut), Control Center, Notification Center, quick actions, Direct Touch
   and Settings. With a screen reader on, App Switcher is sent as VoiceOver's Control-Option-H
-  twice. The quick actions button is on by default while a screen reader is on.
+  twice.
+- **Quick actions with a screen reader:** hold volume down to open them. A short volume down
+  press goes to iOS when the key is released.
 - **Hardware keyboard:** keys go to iOS, including VoiceOver keyboard commands, by default
   while a screen reader is on (**Settings → Accessibility → Hardware keyboard to iOS**). With
   SandFly, iDroid takes the keys through SandFly's keyboard input API while iOS is shown;

@@ -20,9 +20,9 @@ import android.widget.ImageButton;
 final class QuickButton extends FrameLayout {
     static final String ENABLED = "quick-actions-button";
 
-    /** Shown when the setting is on; by default while a screen reader is on (DirectTouch leaves it to the reader). */
+    /** Shown when the setting is on (off by default; with a screen reader, volume down held opens the menu). */
     static boolean enabled(Context c, SharedPreferences prefs) {
-        return prefs.getBoolean(ENABLED, ScreenReader.on(c));
+        return prefs.getBoolean(ENABLED, false);
     }
     private static final String RIGHT = "quick-actions-right", HEIGHT = "quick-actions-height";
     private final SharedPreferences prefs;

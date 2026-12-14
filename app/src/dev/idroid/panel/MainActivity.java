@@ -625,6 +625,7 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
+        screenReaderOn = Device.current(this).ios() && ScreenReader.on(this);
         if (directTouch != null) {
             directTouch.setActive(hasWindowFocus());
             DirectTouch.notice(this);
@@ -653,6 +654,19 @@ public final class MainActivity extends Activity {
     // more is sent until both keys are up.
     private static final long CHORD_TAP_MS = 150;
     private boolean volUpHeld, volDownHeld, chord, iosVolUp, iosVolDown;
+    // While a screen reader is on, volume down held for QUICK_HOLD_MS opens the quick actions
+    // and does not reach iOS; a shorter press reaches iOS as a press when the key comes up.
+    private static final long QUICK_HOLD_MS = 600;
+    private boolean volDownPending;   // a volume down press not yet sent to iOS
+    private boolean screenReaderOn;   // ScreenReader.on, as of the last onResume
+    private final Runnable volDownHold = () -> {
+        if (!volDownPending || !volDownHeld || chord) return;
+        volDownPending = false;
+        if (quickActions != null && hasWindowFocus()) {
+            panel.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            quickActions.show();
+        }
+    };
 
     private void volumeKey(boolean up, boolean down) {
         if (up) volUpHeld = down; else volDownHeld = down;
@@ -661,6 +675,8 @@ public final class MainActivity extends Activity {
             return;
         }
         if (down && volUpHeld && volDownHeld) {
+            volumeHandler.removeCallbacks(volDownHold);
+            volDownPending = false;
             chord = true;
             if (iosVolDown) link.key(PanelLink.USAGE_VOLUME_DOWN, false);
             iosVolDown = false;
@@ -672,6 +688,20 @@ public final class MainActivity extends Activity {
                 tapLink.key(PanelLink.USAGE_POWER, false);
                 tapLink.key(PanelLink.USAGE_VOLUME_UP, false);
             }, CHORD_TAP_MS);
+            return;
+        }
+        if (!up && screenReaderOn && quickActions != null) {
+            if (down) {
+                volDownPending = true;
+                volumeHandler.postDelayed(volDownHold, QUICK_HOLD_MS);
+            } else {
+                volumeHandler.removeCallbacks(volDownHold);
+                if (volDownPending) {
+                    volDownPending = false;
+                    link.key(PanelLink.USAGE_VOLUME_DOWN, true);
+                    link.key(PanelLink.USAGE_VOLUME_DOWN, false);
+                }
+            }
             return;
         }
         link.key(up ? PanelLink.USAGE_VOLUME_UP : PanelLink.USAGE_VOLUME_DOWN, down);
@@ -928,7 +958,8 @@ public final class MainActivity extends Activity {
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();
         link = new PanelLink(panel, this);
-        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = false;  // the new link's server has none down
+        volUpHeld = volDownHeld = chord = iosVolUp = iosVolDown = volDownPending = false;  // the new link's server has none down
+        volumeHandler.removeCallbacks(volDownHold);
         panel.setLink(link);
         super.onStop();
     }

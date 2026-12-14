@@ -79,7 +79,7 @@
     <string name="access_step_restricted">If the service cannot be turned on: App info, then More options, then Allow restricted settings.</string>
     <string name="access_step_voiceover_on">VoiceOver is on in iOS from the first boot.</string>
     <string name="access_step_voiceover_off">VoiceOver is not turned on by iDroid.</string>
-    <string name="access_step_actions">The quick actions button on the iOS screen stays with the screen reader. It has Home, App Switcher, the side button, Control Center and Settings. The same commands are in the screen reader\'s actions for the iOS screen.</string>
+    <string name="access_step_actions">Hold volume down to open the quick actions: Home, App Switcher, the side button, Control Center, Direct Touch and Settings. A short volume down press goes to iOS when the key is released. The same commands are in the screen reader\'s actions for the iOS screen.</string>
     <string name="access_step_keyboard">Keys from the hardware keyboard go to iOS, including VoiceOver keyboard commands. SandFly keeps its keyboard input on or off command.</string>
-    <string name="first_boot_screen_reader">With a screen reader, use the quick actions button or the screen reader\'s actions on the iOS screen for Home, App Switcher and the side button.</string>
+    <string name="first_boot_screen_reader">With a screen reader, hold volume down to open the quick actions, for Home, App Switcher and the side button.</string>
 </resources>

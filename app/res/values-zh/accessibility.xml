@@ -67,7 +67,7 @@
     <string name="access_step_restricted">如果无法开启该服务：应用信息，然后“更多选项”，然后“允许受限制的设置”。</string>
     <string name="access_step_voiceover_on">iOS 从首次启动起开启旁白。</string>
     <string name="access_step_voiceover_off">iDroid 不会开启旁白。</string>
-    <string name="access_step_actions">iOS 屏幕上的快捷操作按钮仍由屏幕阅读器处理，包含主屏幕、App 切换器、侧边按钮、控制中心和设置。屏幕阅读器对 iOS 屏幕的操作菜单中也有这些命令。</string>
+    <string name="access_step_actions">按住音量减键可打开快捷操作：主屏幕、App 切换器、侧边按钮、控制中心、直接触控和设置。短按音量减键会在松开时发送给 iOS。屏幕阅读器对 iOS 屏幕的操作菜单中也有这些命令。</string>
     <string name="access_step_keyboard">硬件键盘的按键发送给 iOS，包括旁白键盘命令。SandFly 保留其键盘输入开关命令。</string>
-    <string name="first_boot_screen_reader">使用屏幕阅读器时，可通过快捷操作按钮或屏幕阅读器对 iOS 屏幕的操作菜单使用主屏幕、App 切换器和侧边按钮。</string>
+    <string name="first_boot_screen_reader">使用屏幕阅读器时，按住音量减键可打开快捷操作，使用主屏幕、App 切换器和侧边按钮。</string>
 </resources>

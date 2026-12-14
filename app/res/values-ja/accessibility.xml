@@ -67,7 +67,7 @@
     <string name="access_step_restricted">サービスをオンにできない場合：アプリ情報、「その他のオプション」、「制限付き設定を許可」の順に選択します。</string>
     <string name="access_step_voiceover_on">iOS では最初の起動から VoiceOver がオンです。</string>
     <string name="access_step_voiceover_off">iDroid は VoiceOver をオンにしません。</string>
-    <string name="access_step_actions">iOS 画面のクイックアクションボタンはスクリーンリーダーで操作できます。ホーム、Appスイッチャー、サイドボタン、コントロールセンター、設定があります。同じコマンドは iOS 画面に対するスクリーンリーダーのアクションにもあります。</string>
+    <string name="access_step_actions">音量を下げるボタンを長押しすると、クイックアクション（ホーム、Appスイッチャー、サイドボタン、コントロールセンター、ダイレクトタッチ、設定）が開きます。短く押すと、離したときに iOS に送られます。同じコマンドは iOS 画面に対するスクリーンリーダーのアクションにもあります。</string>
     <string name="access_step_keyboard">ハードウェアキーボードのキーは、VoiceOver のキーボードコマンドも含めて iOS に送られます。SandFly のキーボード入力のオン・オフのコマンドは SandFly に残ります。</string>
-    <string name="first_boot_screen_reader">スクリーンリーダーでは、クイックアクションボタンか iOS 画面に対するスクリーンリーダーのアクションで、ホーム、Appスイッチャー、サイドボタンを使えます。</string>
+    <string name="first_boot_screen_reader">スクリーンリーダーでは、音量を下げるボタンを長押ししてクイックアクションを開き、ホーム、Appスイッチャー、サイドボタンを使えます。</string>
 </resources>
