@@ -1729,6 +1729,27 @@ void touches_note(uint64_t arrived, uint64_t stamped) {
 // IOSharedDataQueue::enqueue. Lock held. Nothing before the client has given its port: the
 // reader is only told when the queue goes from empty to not, so an event queued before then
 // would leave every later one unread.
+// Bytes in use in a service's event queue (0 with none).
+uint32_t hid_queue_used(const HidService& d) {
+  if (!d.queue) return 0;
+  uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
+  uint32_t tail = __atomic_load_n(&d.queue[2], __ATOMIC_ACQUIRE);
+  return tail >= head ? tail - head : kHidQueueSize - (head - tail);
+}
+
+// An event that did not fit: counted, and logged at most once a second with the count.
+void hid_lost(const HidService& d) {
+  static uint64_t lost = 0, logged_at = 0;
+  ++lost;
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  uint64_t now = static_cast<uint64_t>(t.tv_sec);
+  if (now != logged_at) {
+    logged_at = now;
+    logf("ikernel: HID queue of node %d full: %llu events lost so far", d.node, static_cast<unsigned long long>(lost));
+  }
+}
+
 void hid_enqueue(HidService& d, const void* data, uint32_t size) {
   if (!d.queue || !d.notify_port) return;
   uint32_t head = __atomic_load_n(&d.queue[1], __ATOMIC_ACQUIRE);
@@ -1746,13 +1767,15 @@ void hid_enqueue(HidService& d, const void* data, uint32_t size) {
       memcpy(entries + 4, data, size);
       new_tail = entry;
     } else {
-      return;  // full: the event is lost
+      hid_lost(d);  // full: the event is lost
+      return;
     }
   } else if (head - tail > entry) {
     memcpy(entries + tail, &size, 4);
     memcpy(entries + tail + 4, data, size);
     new_tail = tail + entry;
   } else {
+    hid_lost(d);
     return;
   }
   __atomic_store_n(&d.queue[2], new_tail, __ATOMIC_RELEASE);
@@ -1836,6 +1859,13 @@ void touch_from_host(HidService& d, uint32_t finger, uint32_t phase, float x, fl
   if (f.from_edge) change |= kFromEdgeTip;
   f.pending |= change;
   if (more) return;
+  {
+    // While the reader is behind (the queue over half full), moves wait and merge into the
+    // next report, so that a finger's down and up always find room.
+    uint32_t all = 0;
+    for (auto& g : g_fingers) all |= g.pending;
+    if ((all & ~(kPosition | kFromEdgeTip)) == 0 && hid_queue_used(d) > kHidQueueSize / 2) return;
+  }
   const bool mac = identity::mac();
 
   struct Element {
