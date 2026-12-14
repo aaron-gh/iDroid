@@ -3300,9 +3300,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           oscal[1] = kPanelHeight;
         } else if (selector == 28 && scalar_out >= 1) {  // GetDotPitch
           oscal[0] = kPanelPpi;
-        } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: mm, two floats
-          float mm[2] = {kPanelWidth * 25.4f / kPanelPpi, kPanelHeight * 25.4f / kPanelPpi};
-          memcpy(obytes.data(), mm, 8);
+        } else if (selector == 29 && inband_out >= 8) {  // GetDisplayArea: inches, two floats
+          // Read as inches: VoiceOver multiplies by 25.4 for its gesture factory's millimetres
+          // (with millimetres here it took the panel for 1.6 by 3.5 m, and its edge gestures'
+          // steps came a few millimetres apart).
+          float in[2] = {static_cast<float>(kPanelWidth) / kPanelPpi, static_cast<float>(kPanelHeight) / kPanelPpi};
+          memcpy(obytes.data(), in, 8);
         } else if (selector == 12 && !scalars.empty()) {  // RequestPowerChange(on)
           const bool on = scalars[0] != 0;
           g_panel_on->store(on, std::memory_order_release);
