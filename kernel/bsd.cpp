@@ -540,6 +540,27 @@ Sys do_fcntl(const uint64_t* a) {
       gp<char>(arg)[len] = '\0';
       return Sys::ok();
     }
+    case 42: {  // F_PREALLOCATE: fstore_t {u32 flags, i32 posmode, off_t offset, length, bytesalloc}
+      // Blocks for the range, the size unchanged (Darwin's semantics). Where the host file
+      // system cannot allocate ahead, the call still succeeds: allocation is advisory, and
+      // BNNS's graph compiler (VoiceOver's, audiomxd's) gave up on the EINVAL.
+      struct Fstore { uint32_t flags; int32_t posmode; int64_t offset, length, bytesalloc; };
+      Fstore* st = gp<Fstore>(arg);
+      if (!st) return Sys::fail(d::EFAULT_);
+      int64_t start = st->offset;
+      if (st->posmode == 3) {  // F_PEOFPOSMODE: from the end of the file
+        struct stat sb;
+        if (fstat(fd, &sb) != 0) return host(-1);
+        start += sb.st_size;
+      }
+      if (start < 0 || st->length < 0) return Sys::fail(d::EINVAL_);
+      if (st->length > 0 && fallocate(fd, 1 /*FALLOC_FL_KEEP_SIZE*/, start, st->length) != 0 &&
+          errno != EOPNOTSUPP && errno != ENOSYS) {
+        return host(-1);
+      }
+      st->bytesalloc = st->length;
+      return Sys::ok();
+    }
     case 48:   // F_NOCACHE
     case 44:   // F_RDADVISE
     case 45:   // F_RDAHEAD
