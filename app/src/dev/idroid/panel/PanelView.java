@@ -136,6 +136,8 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
      * reader is on, so that iOS takes touches as soon as its Home Screen is up.
      */
     private final long introMs, fadeMs;
+    /** A screen reader was on at start: both side edges, top to bottom, are iOS's (updateGestureExclusion). */
+    private final boolean screenReader;
     /**
      * After iOS's word: frames that stop for QUIET_MS have taken the Apple logo away; ones that
      * keep coming have after MOVING_MS; with none at all it is gone NO_FRAMES_MS after the word.
@@ -273,6 +275,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         }
         readyAtLatest = watch ? WATCH_READY_MS : mac ? MAC_READY_MS : READY_AT_LATEST_MS;
         boolean reader = device.ios() && ScreenReader.on(context);
+        screenReader = reader;
         introMs = reader ? 0 : (long) (BootAnimation.INTRO * 1000);
         fadeMs = reader ? 1 : SPLASH_FADE_MS;
         saverOn = saverOnNow();
@@ -468,6 +471,15 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         exclusionWidth = width;
         exclusionHeight = height;
         exclusionDensity = density;
+        if (screenReader) {
+            // Android's Back takes no swipe from either edge: the 200 dp limit does not apply
+            // while the navigation bar is hidden (MainActivity keeps it hidden).
+            java.util.List<Rect> both = new java.util.ArrayList<>();
+            both.add(new Rect(0, 0, exclW, height));
+            both.add(new Rect(width - exclW, 0, width, height));
+            setSystemGestureExclusionRects(both);
+            return;
+        }
         int exclTop = (height - exclH) / 2;
         setSystemGestureExclusionRects(Collections.singletonList(
                 new Rect(0, exclTop, exclW, exclTop + exclH)));

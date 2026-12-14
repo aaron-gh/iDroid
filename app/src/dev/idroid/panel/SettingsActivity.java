@@ -412,6 +412,9 @@ public final class SettingsActivity extends Activity {
         ui.switchRow(g, getString(R.string.settings_voiceover), getString(R.string.settings_voiceover_detail),
                 prefs.getBoolean(ScreenReader.VOICEOVER, true),
                 (button, checked) -> prefs.edit().putBoolean(ScreenReader.VOICEOVER, checked).apply());
+        ui.switchRow(g, getString(R.string.settings_pin), getString(R.string.settings_pin_detail),
+                ScreenReader.pinWanted(this),
+                (button, checked) -> prefs.edit().putBoolean(ScreenReader.PIN, checked).apply());
         ui.switchRow(g, getString(R.string.settings_performance), getString(R.string.settings_performance_detail),
                 prefs.getBoolean(ScreenReader.PERFORMANCE, true),
                 (button, checked) -> prefs.edit().putBoolean(ScreenReader.PERFORMANCE, checked).apply());

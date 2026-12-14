@@ -72,4 +72,7 @@
     <string name="first_boot_screen_reader">スクリーンリーダーでは、音量を下げるボタンを長押ししてクイックアクションを開き、ホーム、Appスイッチャー、サイドボタンを使えます。</string>
     <string name="settings_performance">スクリーンリーダーのパフォーマンスモード</string>
     <string name="settings_performance_detail">スクリーンリーダーがオンのとき、iOS は最大 60 Hz、1 ポイントあたり 2 ピクセルで描画し、「視差効果を減らす」と「透明度を下げる」をオンにし、起動アニメーションを省略します。次回の起動時に適用されます。</string>
+    <string name="access_leave">iDroid を終了</string>
+    <string name="settings_pin">iDroid を固定</string>
+    <string name="settings_pin_detail">スクリーンリーダーがオンのとき、画面の固定で iDroid を画面に保ちます。Android のホームと履歴のジェスチャは動作しません。固定の確認が表示されます。クイックアクションの「iDroid を終了」で固定を解除します。</string>
 </resources>

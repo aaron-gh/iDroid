@@ -133,6 +133,10 @@ The in-app setup guide checks your device automatically. See
   while a screen reader is on (**Settings → Accessibility → Hardware keyboard to iOS**). With
   SandFly, iDroid takes the keys through SandFly's keyboard input API while iOS is shown;
   SandFly's keyboard input on or off command stays with SandFly.
+- **Whole display for iOS:** while a screen reader is on, Android's navigation bar stays
+  hidden and neither side edge starts Android's Back gesture. **Settings → Accessibility →
+  Pin iDroid** also blocks Android's Home and Recents with screen pinning; **Leave iDroid** in
+  the quick actions ends it.
 - **Performance:** while a screen reader is on, iOS draws at up to 60 Hz and 2 pixels per
   point, with Reduce Motion and Reduce Transparency, and the start animation is skipped
   (**Settings → Accessibility → Screen reader performance mode**).

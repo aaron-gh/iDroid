@@ -189,6 +189,7 @@ public final class MainActivity extends Activity {
         panel = new PanelView(this);
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        readerMode = device.ios() && ScreenReader.on(this);
         if (device.ios()) {
             directTouch = new DirectTouch(this, panel);
             panel.onAccessChange(this::onPanelChange);
@@ -424,6 +425,7 @@ public final class MainActivity extends Activity {
      * reveal Android's bar instead (three-button navigation, or gestures on some devices).
      */
     private boolean keepsNavigationBar() {
+        if (readerMode) return false;  // iOS takes the whole display while a screen reader is on
         return Build.VERSION.SDK_INT >= 30 && Device.current(this) == Device.PHONE
                 && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(NAV_BAR, false);
     }
@@ -459,7 +461,7 @@ public final class MainActivity extends Activity {
                         || (!keepsNavigationBar() && insets.isVisible(WindowInsets.Type.navigationBars())))
                     && !insets.isVisible(WindowInsets.Type.ime())) {
                 v.removeCallbacks(reapplyImmersive);
-                v.postDelayed(reapplyImmersive, IMMERSIVE_REHIDE_DELAY_MS);
+                v.postDelayed(reapplyImmersive, readerMode ? IMMERSIVE_REHIDE_DELAY_MS / 4 : IMMERSIVE_REHIDE_DELAY_MS);
             } else {
                 v.removeCallbacks(reapplyImmersive);
             }
@@ -626,6 +628,7 @@ public final class MainActivity extends Activity {
         WindowBrightness.apply(this);
         applyImmersiveMode();
         screenReaderOn = Device.current(this).ios() && ScreenReader.on(this);
+        pinIfAsked();
         if (directTouch != null) {
             directTouch.setActive(hasWindowFocus());
             DirectTouch.notice(this);
@@ -659,6 +662,7 @@ public final class MainActivity extends Activity {
     private static final long QUICK_HOLD_MS = 600;
     private boolean volDownPending;   // a volume down press not yet sent to iOS
     private boolean screenReaderOn;   // ScreenReader.on, as of the last onResume
+    private boolean readerMode;       // a screen reader was on when this activity was made (iPhone and iPad)
     private final Runnable volDownHold = () -> {
         if (!volDownPending || !volDownHeld || chord) return;
         volDownPending = false;
@@ -767,6 +771,43 @@ public final class MainActivity extends Activity {
                 if (!isFinishing() && !isDestroyed()) recreate();
             });
         }, "restart after failure").start();
+    }
+
+    /**
+     * Screen pinning while a screen reader is on and the setting asks for it: Android's Home and
+     * Recents do nothing, so a swipe at the bottom edge cannot leave iOS. Android asks to confirm.
+     */
+    private void pinIfAsked() {
+        if (!screenReaderOn || !ScreenReader.pinWanted(this) || isInPictureInPictureMode()) return;
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        if (am != null && am.getLockTaskModeState() != android.app.ActivityManager.LOCK_TASK_MODE_NONE) return;
+        try {
+            startLockTask();
+        } catch (RuntimeException e) {
+            android.util.Log.w("iDroid", "screen pinning unavailable", e);
+        }
+    }
+
+    /** True while iDroid is pinned (pinIfAsked). */
+    boolean pinned() {
+        android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        return am != null && am.getLockTaskModeState() != android.app.ActivityManager.LOCK_TASK_MODE_NONE;
+    }
+
+    /** Ends screen pinning, so that another task (Settings, another app) can open. */
+    void unpin() {
+        if (!pinned()) return;
+        try {
+            stopLockTask();
+        } catch (RuntimeException e) {
+            android.util.Log.w("iDroid", "stopLockTask", e);
+        }
+    }
+
+    /** Leaves iOS for Android: ends pinning and moves iDroid to the background. */
+    void leave() {
+        unpin();
+        moveTaskToBack(true);
     }
 
     /** True when touches on the iOS screen can go to iOS while a screen reader is on (DirectTouch). */

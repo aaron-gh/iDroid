@@ -208,9 +208,15 @@ final class GuestQuickActions {
             button(row(box), R.drawable.nav_output, R.string.nav_output, this::mediaOutput);
         LinearLayout bottom = row(box);
         ImageButton settings = button(bottom, R.drawable.nav_switch, R.string.nav_switch,
-                () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+                () -> {
+                    activity.unpin();  // a pinned task opens no other
+                    activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                });
         settings.setContentDescription(activity.getString(R.string.settings_title));  // it opens Settings
         bottom.addView(new HoldPower(), cell());
+        if (activity.pinned()) {
+            button(row(box), R.drawable.ic_tray_back, R.string.access_leave, activity::leave);
+        }
         if (activity.directTouchAvailable()) {
             boolean on = ScreenReader.directTouchWanted(activity);
             LinearLayout access = row(box);

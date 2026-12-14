@@ -18,6 +18,8 @@ final class ScreenReader {
     static final String DIRECT_TOUCH = "direct-touch";
     /** Screen reader performance mode (performance()): on unless turned off. */
     static final String PERFORMANCE = "screen-reader-performance";
+    /** Pin iDroid (screen pinning) while a screen reader is on: off unless turned on. */
+    static final String PIN = "screen-reader-pin";
     /** Play iOS audio as accessibility audio while a screen reader is on. */
     static final String ACCESSIBILITY_AUDIO = "ios-accessibility-audio";
     /** The Direct Touch notice in MainActivity is not shown again. */
@@ -60,6 +62,10 @@ final class ScreenReader {
      */
     static boolean performance(Context c) {
         return prefs(c).getBoolean(PERFORMANCE, true) && Device.current(c).ios() && on(c);
+    }
+
+    static boolean pinWanted(Context c) {
+        return prefs(c).getBoolean(PIN, false);
     }
 
     static boolean directTouchWanted(Context c) {

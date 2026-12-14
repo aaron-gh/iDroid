@@ -84,4 +84,7 @@
     <string name="first_boot_screen_reader">With a screen reader, hold volume down to open the quick actions, for Home, App Switcher and the side button.</string>
     <string name="settings_performance">Screen reader performance mode</string>
     <string name="settings_performance_detail">While a screen reader is on, iOS draws at up to 60 Hz and 2 pixels per point, with Reduce Motion and Reduce Transparency, and the start animation is skipped. Applies at the next boot.</string>
+    <string name="access_leave">Leave iDroid</string>
+    <string name="settings_pin">Pin iDroid</string>
+    <string name="settings_pin_detail">While a screen reader is on, screen pinning keeps iDroid on screen: Android\'s Home and Recents gestures do nothing. Android asks to confirm pinning. Leave iDroid in the quick actions ends it.</string>
 </resources>

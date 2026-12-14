@@ -72,4 +72,7 @@
     <string name="first_boot_screen_reader">使用屏幕阅读器时，按住音量减键可打开快捷操作，使用主屏幕、App 切换器和侧边按钮。</string>
     <string name="settings_performance">屏幕阅读器性能模式</string>
     <string name="settings_performance_detail">屏幕阅读器开启时，iOS 以最高 60 Hz、每点 2 像素绘制，并开启“减弱动态效果”和“降低透明度”，跳过启动动画。下次启动时生效。</string>
+    <string name="access_leave">离开 iDroid</string>
+    <string name="settings_pin">固定 iDroid</string>
+    <string name="settings_pin_detail">屏幕阅读器开启时，使用屏幕固定让 iDroid 保持在屏幕上：Android 的主屏幕和最近任务手势不起作用。Android 会要求确认固定。快捷操作中的“离开 iDroid”可结束固定。</string>
 </resources>

@@ -46,6 +46,7 @@ final class PanelActions extends View.AccessibilityDelegate {
                     ? R.string.nav_direct_touch_off : R.string.nav_direct_touch_on);
         }
         add(info, R.id.access_settings, R.string.settings_title);
+        if (activity.pinned()) add(info, R.id.access_leave, R.string.access_leave);
     }
 
     @Override
@@ -59,7 +60,9 @@ final class PanelActions extends View.AccessibilityDelegate {
         else if (action == R.id.access_notification_center_action) guest('N');
         else if (action == R.id.access_quick_actions && quick != null) quick.show();
         else if (action == R.id.access_direct_touch) toggleDirectTouch(activity, panel);
+        else if (action == R.id.access_leave) activity.leave();
         else if (action == R.id.access_settings) {
+            activity.unpin();  // a pinned task opens no other
             activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } else return super.performAccessibilityAction(host, action, args);
         return true;

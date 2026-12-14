@@ -16,6 +16,7 @@
     <item type="id" name="access_quick_actions" />
     <item type="id" name="access_direct_touch" />
     <item type="id" name="access_settings" />
+    <item type="id" name="access_leave" />
     <item type="id" name="access_restart" />
     <item type="id" name="access_share_logs" />
 </resources>
