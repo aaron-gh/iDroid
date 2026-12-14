@@ -56,6 +56,8 @@ func main() {
 		err = localeCmd(os.Args[2:])
 	case "wifi":
 		err = wifiCmd(os.Args[2:])
+	case "sym":
+		err = symCmd(os.Args[2:])
 	default:
 		usage()
 	}
@@ -78,6 +80,7 @@ func usage() {
        fwprep data -root DIR -ikernel PATH [-lockscreen]
        fwprep job -root DIR
        fwprep locale -root DIR [-locale L] [-languages A,B] [-hour24 yes|no] [-dark yes|no]
-       fwprep wifi -root DIR [-remove]`)
+       fwprep wifi -root DIR [-remove]
+       fwprep sym -cache DIR ADDR...`)
 	os.Exit(2)
 }
