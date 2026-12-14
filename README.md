@@ -111,6 +111,21 @@ The in-app setup guide checks your device automatically. See
    newly restored iPhone. Later boots take under a minute and go straight to the Home Screen
    (there is no lock screen, and the side button does not lock).
 
+### Screen readers
+
+- **VoiceOver:** while an Android screen reader is on, iOS boots with VoiceOver on.
+  **Settings → Accessibility → VoiceOver with screen reader** turns this off.
+- **Direct Touch** (Android 11 and later): turn on **iDroid Direct Touch** in Android's
+  Accessibility settings. Touches on the iOS screen then go to iOS for VoiceOver gestures;
+  the floating quick actions button and other controls stay with the Android screen reader.
+  If the service cannot be turned on, open App info for iDroid, then More options, then
+  Allow restricted settings. To leave Direct Touch, use the accessibility shortcut for the
+  service, the **Turn off Direct Touch** quick action (**Settings → Floating quick actions
+  button**), or keep Android's navigation bar shown
+  (**Settings → Android navigation bar**).
+- **Hardware keyboard:** **Settings → Accessibility → Hardware keyboard to iOS** sends
+  keys to iOS, including VoiceOver keyboard commands.
+
 ### Running in Docker
 
 You can also run iDroid on an `arm64` Linux host (Linux 5.13+) or an Apple Silicon Mac
