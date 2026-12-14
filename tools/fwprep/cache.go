@@ -659,7 +659,11 @@ var macCodePatches = []codePatch{
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
-	phone24C69UUID:                     codePatches24C69,
+	phone24C69UUID: codePatches24C69,
+	// iPadOS 27.3 (24C69, iPad14,1): the phone's code at the phone's addresses, as with
+	// 27.2.1 (its PosterBoard and libobjc stubs differ, but the CPU-only patches are the
+	// phone's alone, cpuOverlayPatches).
+	"24394ae7cf6a324aabc8def65e144a4b": codePatches24C69,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
 }

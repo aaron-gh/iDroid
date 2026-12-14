@@ -37,13 +37,13 @@ enum Device {
      * iPad mini (6th generation), Wi-Fi: the phone's chip (A15) and the phone's build of the
      * system, as iPadOS. Its firmware is laid out as the phone's is, OS cryptex and all.
      */
-    PAD("iPad14,1", "iPad mini (6th generation)", "iPad", "iPadOS", "27.2.1", "24B156", "pad",
-            "https://updates.cdn-apple.com/2026FallFCS/3817acb0-03ca-45b0-9e74-e37622c5d7a6/"
-                    + "iPad_Fall_2021_27.2.1_24B156_Restore.ipsw",
-            11076975641L,
-            new String[] {"Firmware/all_flash/DeviceTree.j310ap.im4p", "141-09336-234.dmg.aea", "141-10472-224.dmg.aea"},
-            // The ZIP stores 40094 bytes for the tree. fwprep checks its 40079 bytes after inflation.
-            new long[] {40094L, 2415919104L, 8053063680L},
+    PAD("iPad14,1", "iPad mini (6th generation)", "iPad", "iPadOS", "27.3", "24C69", "pad",
+            "https://updates.cdn-apple.com/2026FallFCS/106d35d9-9773-428e-b889-99cde7db115f/"
+                    + "iPad_Fall_2021_27.3_24C69_Restore.ipsw",
+            11279808716L,
+            new String[] {"Firmware/all_flash/DeviceTree.j310ap.im4p", "141-80839-108.dmg.aea", "141-81552-100.dmg.aea"},
+            // The ZIP stores 40095 bytes for the tree. fwprep checks its 40080 bytes after inflation.
+            new long[] {40095L, 2483027968L, 8187281408L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
             50_000_000_000L, 1488f / 2266f, 1488),
     /** MacBook Air (M1, J313AP). Universal macOS 27.2.1 (26B131) IPSW with OS and App cryptexes. */

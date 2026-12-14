@@ -123,7 +123,7 @@ link's `IDCR` message, which ikernel hands on as a scroll event.
 
 ### A third device: iPad (experimental)
 
-`fwprep install -device iPad14,1` makes a root out of iPadOS 27.2.1 (24B156) for an iPad mini
+`fwprep install -device iPad14,1` makes a root out of iPadOS 27.3 (24C69) for an iPad mini
 (6th generation, Wi-Fi). It is the phone's chip and the phone's build, so nearly all of it is
 the phone's path: an OS cryptex, personas, SpringBoard, the phone's daemons and guest files,
 and the phone's code patches (chosen by the cache's UUID; the functions are the same ones).

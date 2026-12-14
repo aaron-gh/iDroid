@@ -324,7 +324,8 @@ void set_counter_rate() {
   const double rate = static_cast<double>(commpage::frequency());
   if (rate == kPhoneRate) return;
   struct Literals { uint64_t seconds_per_tick[12], ticks_per_second[10]; };
-  // One list per known cache: iOS 27.2.1 (24B156), then iOS 27.3 (24C69), library for library.
+  // One list per known cache, library for library: iOS 27.2.1 (24B156), iOS 27.3 (24C69), then
+  // iPadOS 27.2.1 and 27.3, whose later libraries are elsewhere.
   static const Literals kCaches[] = {
       {{
            0x19F1C62F0,  // AudioToolboxCore
@@ -355,6 +356,14 @@ void set_counter_rate() {
         0x22F90D8E8, 0x22F9E2EC0, 0x250D37A20, 0x287A59D10, 0x2CD65E320},
        {0x19F576AD8, 0x1B2D55F80, 0x1C20A0030, 0x2091AF3F0, 0x207FB72E8, 0x20F8A6500, 0x229CB4528,
         0x22F5847E8, 0x22F90DB88, 0x2C755DCD8}},
+      {{0x19F1C62F0, 0x1B2551B70, 0x1C1260F88, 0x206EEF170, 0x20DB734B0, 0x2265294A8, 0x22BCEE4B8,
+        0x22C0778F8, 0x22C14CEC0, 0x24B982C90, 0x267F20D10, 0x2C5C62320},
+       {0x19F1C5EF0, 0x1B2551A20, 0x1C1260F90, 0x206EEFDD0, 0x2070822E8, 0x20DB73500, 0x226528FE8,
+        0x22BCEE2F8, 0x22C077B98, 0x2C0429CD8}},
+      {{0x19F576ED8, 0x1B2D560D0, 0x1C20A0028, 0x2091AE780, 0x20F8A64B0, 0x229CB49E8, 0x22F3CA9A8,
+        0x22F7538E8, 0x22F828EC0, 0x250A1AA20, 0x287FB2D10, 0x2CC8C4320},
+       {0x19F576AD8, 0x1B2D55F80, 0x1C20A0030, 0x2091AF3F0, 0x207FB72E8, 0x20F8A6500, 0x229CB4528,
+        0x22F3CA7E8, 0x22F753B88, 0x2C6B99CD8}},
   };
   auto holds = [](uint64_t addr, double v) {
     return vm::range_in_guest(addr, sizeof v) && !vm::is_free(addr, sizeof v) &&
