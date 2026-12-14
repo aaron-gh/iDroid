@@ -212,6 +212,13 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private final int[] pointerOfFinger = new int[MAX_FINGERS];
     /** Where each finger last was on the panel (0 to 1 each way), for a cancel that no event brings. */
     private final float[] fingerX = new float[MAX_FINGERS], fingerY = new float[MAX_FINGERS];
+    /**
+     * Of a finger that came down near the top or bottom edge (atRim): how far its first sample
+     * was moved to the edge, in view pixels. Its later samples move as far, so that the finger
+     * goes on from the edge without a jump, and gestures that measure travel from the edge
+     * (VoiceOver's slide up from the bottom) count only the finger's own travel.
+     */
+    private final float[] rimOffset = new float[MAX_FINGERS];
     /** Active stylus contact forwarded to the current link, and its last normalized position. */
     private int stylusPointerId = -1;
     private float stylusX, stylusY;
@@ -1447,6 +1454,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
 
     /** more: further fingers of the same sample follow (PanelLink.TOUCH_MORE). */
     private void send(long nanos, int finger, int phase, float px, float py, boolean more) {
+        if (phase != PanelLink.DOWN) py += rimOffset[finger];
         float[] pt = new float[2];
         if (!mapToPanel(px, py, pt)) return;
         fingerX[finger] = pt[0];
@@ -2036,7 +2044,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
                     sendStylusSample(timeOf(e), PanelLink.STYLUS_DOWN, true, true, e, i, -1);
                 } else {
                     int f = fingerOf(e.getPointerId(i), true);
-                    if (f >= 0) send(timeOf(e), f, PanelLink.DOWN, e.getX(i), atRim(e.getY(i)));
+                    if (f >= 0) {
+                        float y = e.getY(i), rim = atRim(y);
+                        rimOffset[f] = rim - y;
+                        send(timeOf(e), f, PanelLink.DOWN, e.getX(i), rim);
+                    }
                 }
                 break;
             }
