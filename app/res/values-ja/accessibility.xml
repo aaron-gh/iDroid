@@ -38,10 +38,11 @@
     <string name="settings_voiceover">スクリーンリーダーに合わせて VoiceOver</string>
     <string name="settings_voiceover_detail">起動のたびに、Android のスクリーンリーダーがオンまたはオフに変わっていれば、iOS の VoiceOver も同じようにオンまたはオフにします。</string>
     <string name="settings_direct_touch">ダイレクトタッチ</string>
-    <string name="settings_direct_touch_detail">「iDroid ダイレクトタッチ」サービスがオンのとき、iOS 画面へのタッチを iOS に送ります。</string>
+    <string name="settings_direct_touch_detail">SandFly または「iDroid ダイレクトタッチ」サービスがオンのとき、iOS 画面へのタッチを iOS に送ります。</string>
     <string name="settings_direct_touch_service">iDroid ダイレクトタッチサービス</string>
     <string name="settings_direct_touch_service_on">オン。ユーザー補助の設定を開きます。</string>
     <string name="settings_direct_touch_service_off">オフ。ユーザー補助の設定を開きます。</string>
+    <string name="settings_direct_touch_sandfly">SandFly が設定します。このサービスは不要です。</string>
     <string name="settings_direct_touch_unsupported">ダイレクトタッチには Android 11 以降が必要です。</string>
     <string name="settings_keyboard">ハードウェアキーボードを iOS へ</string>
     <string name="settings_keyboard_detail">ハードウェアキーボードのキーを iOS に送ります。VoiceOver のキーボードコマンドも含みます。</string>

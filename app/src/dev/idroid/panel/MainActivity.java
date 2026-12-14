@@ -690,9 +690,15 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** True when touches on the iOS screen can go to iOS while a screen reader is on (DirectTouch). */
+    boolean directTouchAvailable() {
+        return directTouch != null && directTouch.available();
+    }
+
     @Override
     protected void onStart() {
         super.onStart();
+        if (directTouch != null) directTouch.setStarted(true);
         if (displayManager != null && !mac && !watch) displayManager.registerDisplayListener(displayListener, volumeHandler);
         if (panel != null && !mac && !watch) panel.syncRotation();
         final android.content.Context app = getApplicationContext();
@@ -848,6 +854,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (directTouch != null) directTouch.setStarted(false);
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseModifiersIfUnfocused);
         if (macControls != null) macControls.releaseAllModifiers();

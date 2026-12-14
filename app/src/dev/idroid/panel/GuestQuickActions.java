@@ -177,7 +177,7 @@ final class GuestQuickActions {
         button(bottom, R.drawable.nav_switch, R.string.nav_switch,
                 () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
         bottom.addView(new HoldPower(), cell());
-        if (DirectTouchService.connected()) {
+        if (activity.directTouchAvailable()) {
             boolean on = ScreenReader.directTouchWanted(activity);
             LinearLayout access = row(box);
             button(access, R.drawable.nav_direct_touch, on ? R.string.nav_direct_touch_off : R.string.nav_direct_touch_on, () -> {

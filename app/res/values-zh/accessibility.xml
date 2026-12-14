@@ -38,10 +38,11 @@
     <string name="settings_voiceover">旁白跟随屏幕阅读器</string>
     <string name="settings_voiceover_detail">每次启动时，如果 Android 屏幕阅读器已开启或关闭，则相应开启或关闭 iOS 中的旁白。</string>
     <string name="settings_direct_touch">直接触控</string>
-    <string name="settings_direct_touch_detail">“iDroid 直接触控”服务开启时，iOS 屏幕上的触摸发送给 iOS。</string>
+    <string name="settings_direct_touch_detail">SandFly 或“iDroid 直接触控”服务开启时，iOS 屏幕上的触摸发送给 iOS。</string>
     <string name="settings_direct_touch_service">iDroid 直接触控服务</string>
     <string name="settings_direct_touch_service_on">已开启。打开无障碍设置。</string>
     <string name="settings_direct_touch_service_off">已关闭。打开无障碍设置。</string>
+    <string name="settings_direct_touch_sandfly">由 SandFly 设置，无需开启此服务。</string>
     <string name="settings_direct_touch_unsupported">直接触控需要 Android 11 或更高版本。</string>
     <string name="settings_keyboard">硬件键盘输入到 iOS</string>
     <string name="settings_keyboard_detail">硬件键盘的按键发送给 iOS，包括旁白键盘命令。</string>

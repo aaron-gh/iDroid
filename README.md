@@ -115,8 +115,11 @@ The in-app setup guide checks your device automatically. See
 
 - **VoiceOver:** while an Android screen reader is on, iOS boots with VoiceOver on.
   **Settings → Accessibility → VoiceOver with screen reader** turns this off.
-- **Direct Touch** (Android 11 and later): turn on **iDroid Direct Touch** in Android's
-  Accessibility settings. Touches on the iOS screen then go to iOS for VoiceOver gestures;
+- **Direct Touch** (Android 11 and later): with [SandFly](https://github.com/aaron-gh/SandFly)
+  as the screen reader, iDroid requests direct touch through SandFly's Direct Touch API and
+  no extra service is needed. SandFly must be installed before iDroid for the permission to
+  be granted; otherwise reinstall iDroid. With other screen readers, turn on
+  **iDroid Direct Touch** in Android's Accessibility settings. Touches on the iOS screen then go to iOS for VoiceOver gestures;
   the floating quick actions button and other controls stay with the Android screen reader.
   If the service cannot be turned on, open App info for iDroid, then More options, then
   Allow restricted settings. To leave Direct Touch, use the accessibility shortcut for the

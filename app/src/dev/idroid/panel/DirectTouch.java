@@ -15,11 +15,14 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 
 /**
- * Keeps DirectTouchService's region on the iOS screen while it is shown: the panel's bounds
+ * Keeps the Direct Touch region on the iOS screen while it is shown: the panel's bounds
  * on screen, without the controls drawn over it (the floating button, the iPad zoom button),
  * which stay with the screen reader. The region is empty while the window has no focus
  * (a dialog, the notification shade), in picture-in-picture, during boot, and when the
  * Direct Touch setting is off.
+ *
+ * The region goes to SandFly's Direct Touch API while SandFly is the screen reader
+ * (SandFlyDirectTouch), and to DirectTouchService otherwise.
  */
 final class DirectTouch {
     private final Activity activity;
@@ -32,11 +35,24 @@ final class DirectTouch {
     };
     private final int[] at = new int[2];
     private final Rect r = new Rect();
+    private final SandFlyDirectTouch sandFly;
 
     DirectTouch(Activity activity, PanelView panel) {
         this.activity = activity;
         this.panel = panel;
         prefs = ScreenReader.prefs(activity);
+        sandFly = new SandFlyDirectTouch(activity, this::update);
+    }
+
+    /** Connects to SandFly while the activity is started (onStart to onStop). */
+    void setStarted(boolean started) {
+        if (started) sandFly.bind();
+        else sandFly.unbind();
+    }
+
+    /** True when touches can go to iOS: SandFly's API or DirectTouchService is connected. */
+    boolean available() {
+        return sandFly.connected() || DirectTouchService.connected();
     }
 
     /** Resumed with window focus: the region follows the panel. */
@@ -70,7 +86,21 @@ final class DirectTouch {
             View content = activity.findViewById(android.R.id.content);
             if (content != null) exclude(content, region);
         }
-        DirectTouchService.setRegion(display, region);
+        if (sandFly.connected()) {
+            sandFly.send(rects(region));
+            DirectTouchService.setRegion(display, new Region());
+        } else {
+            DirectTouchService.setRegion(display, region);
+        }
+    }
+
+    /** The region as screen rectangles, at most SandFlyDirectTouch.MAX_AREAS. */
+    private static Rect[] rects(Region region) {
+        java.util.List<Rect> out = new java.util.ArrayList<>();
+        android.graphics.RegionIterator it = new android.graphics.RegionIterator(region);
+        Rect next = new Rect();
+        while (out.size() < SandFlyDirectTouch.MAX_AREAS && it.next(next)) out.add(new Rect(next));
+        return out.toArray(new Rect[0]);
     }
 
     /** Removes every shown control other than the panel from the region. */
@@ -96,7 +126,8 @@ final class DirectTouch {
 
     static void notice(Activity a) {
         if (noticeShown || !ScreenReader.on(a) || !ScreenReader.directTouchWanted(a)
-                || ScreenReader.directTouchEnabled(a) || android.os.Build.VERSION.SDK_INT < 30) return;
+                || ScreenReader.directTouchEnabled(a) || SandFlyDirectTouch.enabled(a)
+                || android.os.Build.VERSION.SDK_INT < 30) return;
         SharedPreferences prefs = ScreenReader.prefs(a);
         if (prefs.getBoolean(ScreenReader.NOTICE_DISMISSED, false)) return;
         noticeShown = true;

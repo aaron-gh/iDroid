@@ -48,10 +48,11 @@
     <string name="settings_voiceover">VoiceOver with screen reader</string>
     <string name="settings_voiceover_detail">At each boot, turns VoiceOver in iOS on or off when the Android screen reader has been turned on or off.</string>
     <string name="settings_direct_touch">Direct Touch</string>
-    <string name="settings_direct_touch_detail">Touches on the iOS screen go to iOS while the iDroid Direct Touch service is on.</string>
+    <string name="settings_direct_touch_detail">Touches on the iOS screen go to iOS while SandFly or the iDroid Direct Touch service is on.</string>
     <string name="settings_direct_touch_service">iDroid Direct Touch service</string>
     <string name="settings_direct_touch_service_on">On. Opens Accessibility settings.</string>
     <string name="settings_direct_touch_service_off">Off. Opens Accessibility settings.</string>
+    <string name="settings_direct_touch_sandfly">Set by SandFly. This service is not needed.</string>
     <string name="settings_direct_touch_unsupported">Direct Touch requires Android 11 or later.</string>
     <string name="settings_keyboard">Hardware keyboard to iOS</string>
     <string name="settings_keyboard_detail">Keys from a hardware keyboard go to iOS, including VoiceOver keyboard commands.</string>

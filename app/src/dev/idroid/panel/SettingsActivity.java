@@ -398,6 +398,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private String directTouchState() {
+        if (SandFlyDirectTouch.enabled(this)) return getString(R.string.settings_direct_touch_sandfly);
         return getString(ScreenReader.directTouchEnabled(this)
                 ? R.string.settings_direct_touch_service_on : R.string.settings_direct_touch_service_off);
     }
