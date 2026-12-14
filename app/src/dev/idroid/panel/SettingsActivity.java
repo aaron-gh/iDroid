@@ -390,6 +390,13 @@ public final class SettingsActivity extends Activity {
                         });
             }
         }
+        if (current.ios()) {
+            android.content.SharedPreferences panelPrefs = getSharedPreferences("panel", MODE_PRIVATE);
+            LinearLayout run = group(null);
+            ui.switchRow(run, getString(R.string.settings_stop_with_task), getString(R.string.settings_stop_with_task_detail),
+                    BackgroundService.stopsWithTask(this),
+                    (button, checked) -> panelPrefs.edit().putBoolean(BackgroundService.STOP_WITH_TASK, checked).apply());
+        }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = ui.row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail),

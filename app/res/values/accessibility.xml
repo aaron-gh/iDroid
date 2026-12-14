@@ -87,4 +87,6 @@
     <string name="access_leave">Leave iDroid</string>
     <string name="settings_pin">Pin iDroid</string>
     <string name="settings_pin_detail">While a screen reader is on, screen pinning keeps iDroid on screen: Android\'s Home and Recents gestures do nothing. Android asks to confirm pinning. Leave iDroid in the quick actions ends it.</string>
+    <string name="settings_stop_with_task">Stop iOS when closed</string>
+    <string name="settings_stop_with_task_detail">Removing iDroid from Recents stops iOS. The next start boots it again. Off: iOS keeps running in the background.</string>
 </resources>

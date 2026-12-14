@@ -75,4 +75,6 @@
     <string name="access_leave">iDroid を終了</string>
     <string name="settings_pin">iDroid を固定</string>
     <string name="settings_pin_detail">スクリーンリーダーがオンのとき、画面の固定で iDroid を画面に保ちます。Android のホームと履歴のジェスチャは動作しません。固定の確認が表示されます。クイックアクションの「iDroid を終了」で固定を解除します。</string>
+    <string name="settings_stop_with_task">閉じたら iOS を停止</string>
+    <string name="settings_stop_with_task_detail">履歴から iDroid を削除すると iOS が停止し、次回の起動時に起動し直します。オフ：iOS はバックグラウンドで動作し続けます。</string>
 </resources>

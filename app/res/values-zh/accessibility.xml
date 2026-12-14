@@ -75,4 +75,6 @@
     <string name="access_leave">离开 iDroid</string>
     <string name="settings_pin">固定 iDroid</string>
     <string name="settings_pin_detail">屏幕阅读器开启时，使用屏幕固定让 iDroid 保持在屏幕上：Android 的主屏幕和最近任务手势不起作用。Android 会要求确认固定。快捷操作中的“离开 iDroid”可结束固定。</string>
+    <string name="settings_stop_with_task">关闭时停止 iOS</string>
+    <string name="settings_stop_with_task_detail">从“最近任务”中移除 iDroid 会停止 iOS，下次打开时重新启动。关闭此项：iOS 在后台继续运行。</string>
 </resources>

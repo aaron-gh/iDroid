@@ -62,6 +62,25 @@ public final class BackgroundService extends Service {
         return START_NOT_STICKY;
     }
 
+    /**
+     * The iOS window's task removed from Recents: iOS stops, so that the next start boots it
+     * again (unless Settings keeps it running). Other tasks of the app (Settings) do not count.
+     */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        super.onTaskRemoved(rootIntent);
+        if (!stopsWithTask(this) || rootIntent == null || rootIntent.getComponent() == null
+                || !MainActivity.class.getName().equals(rootIntent.getComponent().getClassName())) return;
+        Thread t = new Thread(Kernel::shutdown, "stop on task removed");
+        t.start();
+    }
+
+    static final String STOP_WITH_TASK = "stop-ios-with-task";
+
+    static boolean stopsWithTask(Context c) {
+        return c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(STOP_WITH_TASK, true);
+    }
+
     @Override
     public void onDestroy() {
         if (running == this) running = null;
