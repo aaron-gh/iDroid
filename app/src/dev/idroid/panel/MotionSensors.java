@@ -122,6 +122,11 @@ final class MotionSensors implements SensorEventListener {
         }
     }
 
+    /** Refresh cached display rotation (e.g. when the activity moves between displays). */
+    void refreshDisplayRotation() {
+        handler.post(() -> cachedRotation = readDisplayRotation());
+    }
+
     /** All off: the link is gone (a new one says again what it wants). */
     synchronized void off() {
         manager.unregisterListener(this);

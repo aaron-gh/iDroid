@@ -89,6 +89,12 @@ final class PanelLink {
         writer.start();
     }
 
+    void refreshDisplayRotation() {
+        MotionSensors ms;
+        synchronized (this) { ms = sensors; }
+        if (ms != null) ms.refreshDisplayRotation();
+    }
+
     void stop() {
         Socket s;
         Thread r, w;
