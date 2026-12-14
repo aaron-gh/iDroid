@@ -256,13 +256,21 @@ public final class SettingsActivity extends Activity {
         Device current = Device.current(this);
         for (Device d : Device.listed()) {
             boolean now = d == current;
-            String detail = d.system + " " + d.version + (now ? " · " + getString(R.string.settings_device_current) : "")
+            String[] installed = d.installed(this) ? SystemUpdate.installed(this, d) : null;
+            String detail = d.system + " " + (installed != null ? installed[0] : d.version)
+                    + (now ? " · " + getString(R.string.settings_device_current) : "")
                     + (!d.ios() && ScreenReader.on(this) ? " · " + getString(R.string.access_no_screen_reader) : "");
             row(g, d.name, detail, now ? null : v -> switchTo(d));
         }
         if (current == Device.MAC) {
             LinearLayout desktop = group(null);
             desktopDetail = row(desktop, getString(R.string.mac_desktop_title), desktopSummary(), v -> go(Page.MAC_DESKTOP));
+        }
+        if (SystemUpdate.pending(this) || SystemUpdate.available(this)) {
+            String detail = DownloadService.running() ? getString(R.string.system_update_running)
+                    : getString(R.string.system_update_detail, current.system, current.version, current.build,
+                            Setup.bytes(current.downloadTotal()));
+            row(g, getString(R.string.system_update, current.system), detail, v -> updateSystem());
         }
         boolean installed = false;
         for (Device d : Device.listed()) installed |= d.installed(this);
@@ -498,6 +506,41 @@ public final class SettingsActivity extends Activity {
 
     /** Whether a system is being deleted (deleteSystem), on the main thread. */
     private static boolean deleting;
+
+    /**
+     * The installed system updated to the version Device names, with its apps and data
+     * (SystemUpdate), after asking: it is powered off while the update installs.
+     */
+    private void updateSystem() {
+        if (DownloadService.running()) {
+            android.widget.Toast.makeText(this, R.string.system_update_running, android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        Device d = Device.current(this);
+        long needed = d.downloadTotal() - FirmwareDownload.have(this) + (2L << 30), free = Setup.freeStorage(this);
+        if (!SystemUpdate.pending(this) && free < needed) {
+            android.widget.Toast.makeText(this, getString(R.string.system_update_storage, Setup.bytes(needed), Setup.bytes(free)),
+                    android.widget.Toast.LENGTH_LONG).show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(getString(R.string.system_update_confirm, d.system, d.version))
+                .setMessage(getString(R.string.system_update_confirm_detail, d.system, Setup.bytes(d.downloadTotal())))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.system_update_start, (dialog, which) -> {
+                    if (DownloadService.running()) return;
+                    try {
+                        SystemUpdate.start(getApplicationContext());
+                    } catch (java.io.IOException e) {
+                        android.util.Log.e("iDroid", "cannot start the system update", e);
+                        return;
+                    }
+                    android.widget.Toast.makeText(this, getString(R.string.system_update_started, d.system),
+                            android.widget.Toast.LENGTH_LONG).show();
+                    render();
+                })
+                .show();
+    }
 
     /**
      * A device's system deleted, to free its storage (tiann/iDroid#1291): one of those

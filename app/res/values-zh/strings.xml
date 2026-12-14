@@ -196,6 +196,14 @@
     <string name="settings_watch_charger_on">随手机充电，闲置时进入床头钟模式</string>
     <string name="settings_watch_charger_off">戴在手上，使用电池</string>
     <string name="settings_device_busy">正在下载或安装固件，请先暂停或等它完成。</string>
+    <string name="system_update">更新 %1$s</string>
+    <string name="system_update_detail">%1$s %2$s（%3$s）· 需下载 %4$s</string>
+    <string name="system_update_running">正在下载或安装更新</string>
+    <string name="system_update_confirm">更新到 %1$s %2$s？</string>
+    <string name="system_update_confirm_detail">先下载更新（%2$s），期间 %1$s 继续运行。然后关闭 %1$s 并安装更新，需要几分钟。应用和数据会保留。</string>
+    <string name="system_update_start">更新</string>
+    <string name="system_update_started">正在下载更新。下载完成前 %1$s 继续运行。</string>
+    <string name="system_update_storage">存储空间不足：需要 %1$s，可用 %2$s。</string>
     <string name="settings_delete_system">删除系统</string>
     <string name="settings_delete_system_detail">释放已安装系统占用的存储空间</string>
     <string name="settings_delete_system_choose">删除哪个系统？</string>

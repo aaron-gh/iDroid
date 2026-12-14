@@ -198,6 +198,14 @@
     <string name="settings_watch_charger_on">この端末に合わせて充電し、放置するとナイトスタンドモードを表示します</string>
     <string name="settings_watch_charger_off">手首に装着中（バッテリー駆動）</string>
     <string name="settings_device_busy">ファームウェアのダウンロードまたはインストールが進行中です。一時停止するか完了をお待ちください。</string>
+    <string name="system_update">%1$s をアップデート</string>
+    <string name="system_update_detail">%1$s %2$s（%3$s）· ダウンロード %4$s</string>
+    <string name="system_update_running">アップデートをダウンロードまたはインストール中</string>
+    <string name="system_update_confirm">%1$s %2$s にアップデートしますか？</string>
+    <string name="system_update_confirm_detail">まずアップデートをダウンロードします（%2$s）。その間 %1$s は動作し続けます。その後 %1$s を電源オフにしてアップデートをインストールします。数分かかります。App とデータは保持されます。</string>
+    <string name="system_update_start">アップデート</string>
+    <string name="system_update_started">アップデートをダウンロード中です。ダウンロードが終わるまで %1$s は動作し続けます。</string>
+    <string name="system_update_storage">ストレージが不足しています：%1$s 必要、空き %2$s。</string>
     <string name="settings_delete_system">システムを削除</string>
     <string name="settings_delete_system_detail">インストール済みシステムが使っているストレージを解放します</string>
     <string name="settings_delete_system_choose">どのシステムを削除しますか？</string>

@@ -101,6 +101,10 @@ public final class DownloadService extends Service {
                 } else {
                     if (!FirmwareDownload.downloaded(this)) d.run();
                     else FirmwareDownload.status.phase = FirmwareDownload.Phase.DONE;
+                    // An update: the installed system makes room for the new one.
+                    if (FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && SystemUpdate.pending(this)
+                            && Kernel.hasFirmware(this))
+                        SystemUpdate.setAside(this);
                     if (FirmwareDownload.status.phase == FirmwareDownload.Phase.DONE && !Kernel.hasFirmware(this)) {
                         installing = new FirmwareInstall(this);
                         installing.run();

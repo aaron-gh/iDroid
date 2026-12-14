@@ -198,6 +198,14 @@
     <string name="settings_watch_charger_on">Charges with this phone, and shows Nightstand mode when left alone</string>
     <string name="settings_watch_charger_off">On the wrist, running on its battery</string>
     <string name="settings_device_busy">A firmware is being downloaded or installed. Pause it or let it finish first.</string>
+    <string name="system_update">Update %1$s</string>
+    <string name="system_update_detail">%1$s %2$s (%3$s) · %4$s to download</string>
+    <string name="system_update_running">Downloading or installing the update</string>
+    <string name="system_update_confirm">Update to %1$s %2$s?</string>
+    <string name="system_update_confirm_detail">The update is downloaded first (%2$s) while %1$s keeps running. Then %1$s is powered off while the update installs, which takes several minutes. Apps and data are kept.</string>
+    <string name="system_update_start">Update</string>
+    <string name="system_update_started">Downloading the update. %1$s keeps running until the download is done.</string>
+    <string name="system_update_storage">Not enough storage: %1$s needed, %2$s free.</string>
     <string name="settings_delete_system">Delete a system</string>
     <string name="settings_delete_system_detail">Free the storage an installed system takes</string>
     <string name="settings_delete_system_choose">Delete which system?</string>
