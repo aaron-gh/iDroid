@@ -34,7 +34,7 @@ func TestApplyLocale(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := localeSettings{Locale: "en_US", Languages: []string{"en-US", "de-DE"}, Hour24: "yes", Dark: "yes",
-		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no", VoiceOver: "yes",
+		TextSize: "UICTContentSizeCategoryXL", ReduceMotion: "yes", BoldText: "no", VoiceOver: "yes", ReduceTransparency: "yes",
 		// Distinct Android locales (e.g. de-DE and de-DE-u-nu-latn) can request the same keyboard.
 		Keyboards: []string{"en_US", "de_DE", "de_DE"}}
 	if err := applyLocale(root, want); err != nil {
@@ -57,7 +57,7 @@ func TestApplyLocale(t *testing.T) {
 		t.Fatalf("text size %#v", ui)
 	}
 	if ax := readDict(t, filepath.Join(prefs, "com.apple.Accessibility.plist")); ax["ReduceMotionEnabled"] != true ||
-		ax["EnhancedTextLegibilityEnabled"] != false || ax["VoiceOverTouchEnabled"] != true {
+		ax["EnhancedTextLegibilityEnabled"] != false || ax["VoiceOverTouchEnabled"] != true || ax["EnhancedBackgroundContrastEnabled"] != true {
 		t.Fatalf("accessibility %#v", ax)
 	}
 

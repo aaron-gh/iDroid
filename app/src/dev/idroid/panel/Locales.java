@@ -95,8 +95,13 @@ final class Locales {
         cmd.add(textSize(c.getResources().getConfiguration().fontScale));
         android.content.ContentResolver cr = c.getContentResolver();
         float animations = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        boolean performance = ScreenReader.performance(c);
         cmd.add("-reducemotion");
-        cmd.add(animations == 0f ? "yes" : "no");
+        cmd.add(animations == 0f || performance ? "yes" : "no");
+        if (performance) {  // blurs cost several render passes each
+            cmd.add("-reducetransparency");
+            cmd.add("yes");
+        }
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             int weight = c.getResources().getConfiguration().fontWeightAdjustment;
             if (weight != Configuration.FONT_WEIGHT_ADJUSTMENT_UNDEFINED) {

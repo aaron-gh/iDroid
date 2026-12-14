@@ -503,7 +503,7 @@ final class Gpu {
         // paces its frames at the limit and PanelView asks the panel for its reported rate.
         // Keep 60 Hz on small-floor GPUs (e.g. 2-core Mali-G57) so high-refresh panels do not saturate them.
         float allowed = allowedRate(c, small);
-        int limit = RefreshMode.current(c).hz;
+        int limit = limit(c);
         if (limit > 0 && allowed > limit) allowed = limit;
         if (allowed >= 10) Collections.addAll(o, "--refresh", String.valueOf(Math.round(allowed)));
         return o;
@@ -550,8 +550,15 @@ final class Gpu {
      * ikernel's --refresh for a boot that draws on the CPU, where options() is not used: the
      * limit where it is under what the screen allows, otherwise 0, nothing to pass.
      */
-    static int limitedRate(Context c) {
+    /** Settings' refresh limit, at most 60 Hz in screen reader performance mode; 0 for none. */
+    static int limit(Context c) {
         int limit = RefreshMode.current(c).hz;
+        if (ScreenReader.performance(c) && (limit == 0 || limit > 60)) limit = 60;
+        return limit;
+    }
+
+    static int limitedRate(Context c) {
+        int limit = limit(c);
         return limit > 0 && allowedRate(c, false) > limit ? limit : 0;
     }
 

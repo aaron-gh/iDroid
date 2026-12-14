@@ -132,6 +132,11 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private static final long MAC_READY_MS = 12_000;
     private final long readyAtLatest;
     /**
+     * How long the animation's story plays at least, and the fade into iOS: none while a screen
+     * reader is on, so that iOS takes touches as soon as its Home Screen is up.
+     */
+    private final long introMs, fadeMs;
+    /**
      * After iOS's word: frames that stop for QUIET_MS have taken the Apple logo away; ones that
      * keep coming have after MOVING_MS; with none at all it is gone NO_FRAMES_MS after the word.
      */
@@ -267,6 +272,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             defaultAspect = device.aspect;
         }
         readyAtLatest = watch ? WATCH_READY_MS : mac ? MAC_READY_MS : READY_AT_LATEST_MS;
+        boolean reader = device.ios() && ScreenReader.on(context);
+        introMs = reader ? 0 : (long) (BootAnimation.INTRO * 1000);
+        fadeMs = reader ? 1 : SPLASH_FADE_MS;
         saverOn = saverOnNow();
         zoomButton = device == Device.PAD ? new ZoomButton(context) : null;
         getHolder().addCallback(this);
@@ -1018,7 +1026,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             long now = SystemClock.uptimeMillis();
             boolean up = up(now);
             moving = (surfaceReady || externalHolder != null) && (splashStart == 0 ? !up
-                    : splashFade != 0 || up || now - splashStart < (long) (BootAnimation.INTRO * 1000));
+                    : splashFade != 0 || up || now - splashStart < introMs);
         }
         if (moving && !ticking) {
             ticking = true;
@@ -1040,9 +1048,9 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             splashFade = 0;
             if (splashStart == 0 && now - downSince >= SPLASH_AFTER_MS) splashStart = now;
         } else if (splashStart != 0) {
-            if (splashFade == 0 && homeShown(now) && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
+            if (splashFade == 0 && homeShown(now) && now - splashStart >= introMs)
                 splashFade = now;
-            if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) {
+            if (splashFade != 0 && now - splashFade >= fadeMs) {
                 splashStart = splashFade = 0;
                 if (controlsRefreshQueued.compareAndSet(false, true)) post(controlsRefresh);
             }
@@ -1072,7 +1080,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     /** iosShown without moving anything on. Holds lock. */
     private float shown(long now) {
         if (splashStart == 0) return up(now) ? 1 : 0;  // not yet started: black
-        return splashFade == 0 ? 0 : Math.min(1, (float) (now - splashFade) / SPLASH_FADE_MS);
+        return splashFade == 0 ? 0 : Math.min(1, (float) (now - splashFade) / fadeMs);
     }
 
     /** The animation `t` seconds in, over the panel; under it, once its story is told, the status. */

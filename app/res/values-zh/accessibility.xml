@@ -70,4 +70,6 @@
     <string name="access_step_actions">按住音量减键可打开快捷操作：主屏幕、App 切换器、侧边按钮、控制中心、直接触控和设置。短按音量减键会在松开时发送给 iOS。屏幕阅读器对 iOS 屏幕的操作菜单中也有这些命令。</string>
     <string name="access_step_keyboard">硬件键盘的按键发送给 iOS，包括旁白键盘命令。SandFly 保留其键盘输入开关命令。</string>
     <string name="first_boot_screen_reader">使用屏幕阅读器时，按住音量减键可打开快捷操作，使用主屏幕、App 切换器和侧边按钮。</string>
+    <string name="settings_performance">屏幕阅读器性能模式</string>
+    <string name="settings_performance_detail">屏幕阅读器开启时，iOS 以最高 60 Hz、每点 2 像素绘制，并开启“减弱动态效果”和“降低透明度”，跳过启动动画。下次启动时生效。</string>
 </resources>
