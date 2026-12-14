@@ -3336,8 +3336,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
           // Where it names events (its 5 slots of them: the value to wait for at 0x50 and
           // the value to signal at 0x78, 8 bytes each; the two events' ports at 0x2a8 and
           // 0x2bc, 4 bytes each), the swap is shown once those it waits on are there.
+          // iOS 27.3's state is 0x830 bytes, not 0x6e0, with 0x40 more before the swap id:
+          // the id at 0xd8 and the ports at 0x2e8 and 0x2fc (its SwapBegin and
+          // kern_SwapSetEventWait/Signal).
+          const size_t moved = inband.size() >= 0x830 ? 0x40 : 0;
           uint32_t ids[5];
-          memcpy(ids, inband.data() + 0x98, sizeof ids);
+          memcpy(ids, inband.data() + 0x98 + moved, sizeof ids);
           Swap swap;
           swap.id = ids[0];
           for (int l = 1; l <= 4 && !swap.surface; ++l) {
@@ -3359,12 +3363,12 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
             }
             swap.surface = ids[l];
           }
-          if (inband.size() >= 0x2d0) {
+          if (inband.size() >= 0x2d0 + moved) {
             for (int slot = 0; slot < 5; ++slot) {
               uint32_t ports[2];
               uint64_t values[2];
-              memcpy(&ports[0], inband.data() + 0x2a8 + 4 * slot, 4);
-              memcpy(&ports[1], inband.data() + 0x2bc + 4 * slot, 4);
+              memcpy(&ports[0], inband.data() + 0x2a8 + moved + 4 * slot, 4);
+              memcpy(&ports[1], inband.data() + 0x2bc + moved + 4 * slot, 4);
               memcpy(&values[0], inband.data() + 0x50 + 8 * slot, 8);
               memcpy(&values[1], inband.data() + 0x78 + 8 * slot, 8);
               if (uint64_t name = swap_event_name(ports[0])) swap.waits.push_back({name, values[0]});
