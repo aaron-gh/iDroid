@@ -64,8 +64,19 @@ final class Ui {
      */
     void column(LinearLayout body) {
         if (a.getResources().getConfiguration().screenWidthDp <= 600) return;
-        android.widget.FrameLayout.LayoutParams p = new android.widget.FrameLayout.LayoutParams(dp(600),
-                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        int width = dp(600);
+        android.view.ViewGroup.LayoutParams existing = body.getLayoutParams();
+        if (existing instanceof LinearLayout.LayoutParams) {  // a column inside a LinearLayout
+            LinearLayout.LayoutParams p = (LinearLayout.LayoutParams) existing;
+            p.width = width;
+            p.gravity = Gravity.CENTER_HORIZONTAL;
+            body.setLayoutParams(p);
+            return;
+        }
+        android.widget.FrameLayout.LayoutParams p = existing instanceof android.widget.FrameLayout.LayoutParams
+                ? (android.widget.FrameLayout.LayoutParams) existing
+                : new android.widget.FrameLayout.LayoutParams(width, android.widget.FrameLayout.LayoutParams.WRAP_CONTENT);
+        p.width = width;
         p.gravity = Gravity.CENTER_HORIZONTAL;
         body.setLayoutParams(p);
     }
@@ -298,7 +309,13 @@ final class Ui {
 
     /** A block of code: monospaced, selectable, on the card's own colour. */
     TextView code(LinearLayout parent, String s) {
-        TextView t = text(parent, s, 12, textPrimary, dp(12));
+        // Not text(): Device.words must not change a command.
+        TextView t = new TextView(a);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        t.setTextColor(textPrimary);
+        t.setLineSpacing(0, 1.2f);
+        parent.addView(t, wrap(dp(12)));
         t.setTypeface(Typeface.MONOSPACE);
         t.setTextIsSelectable(true);
         GradientDrawable bgDrawable = new GradientDrawable();
@@ -402,7 +419,7 @@ final class Ui {
     }
 
     private Drawable ripple() {
-        return new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), null,
+        return new RippleDrawable(ColorStateList.valueOf((textPrimary & 0x00FFFFFF) | 0x22000000), null,
                 new ColorDrawable(textPrimary));
     }
 
