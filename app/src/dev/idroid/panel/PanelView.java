@@ -301,6 +301,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         status = line;
         statusDetail = detail;
         draw();
+        refreshControls();
     }
 
     /** The boot ended before the Home Screen: the reason takes the screen, frames or not. */
@@ -309,6 +310,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         statusDetail = detail;
         failed = true;  // the layer stays the guest's: failed hides it in draw and placeLayer
         draw();
+        refreshControls();
     }
 
     /** A new boot: the failure the last one ended with goes. */
@@ -319,6 +321,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         status = "";
         statusDetail = "";
         draw();
+        refreshControls();
     }
 
     void setLink(PanelLink link) {
@@ -412,11 +415,14 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
     private void updateControls() {
         if (zoomButton != null) zoomButton.setVisibility(!failed && showsIos() ? VISIBLE : INVISIBLE);
         if (Build.VERSION.SDK_INT >= 29) updateGestureExclusion(getWidth(), getHeight());
+        updateAccess();
     }
 
-    /** Both the zoom button and the gesture exclusion area follow panel visibility on the main thread. */
+    /**
+     * The zoom button, the gesture exclusion area and the accessibility state follow panel
+     * visibility on the main thread.
+     */
     private void refreshControls() {
-        if (zoomButton == null && Build.VERSION.SDK_INT < 29) return;
         if (Looper.myLooper() == Looper.getMainLooper()) {
             updateControls();
         } else if (controlsRefreshQueued.compareAndSet(false, true)) {
@@ -1036,7 +1042,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
         } else if (splashStart != 0) {
             if (splashFade == 0 && homeShown(now) && now - splashStart >= (long) (BootAnimation.INTRO * 1000))
                 splashFade = now;
-            if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) splashStart = splashFade = 0;
+            if (splashFade != 0 && now - splashFade >= SPLASH_FADE_MS) {
+                splashStart = splashFade = 0;
+                if (controlsRefreshQueued.compareAndSet(false, true)) post(controlsRefresh);
+            }
         }
         return shown(now);
     }
@@ -1533,6 +1542,79 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             link.touch(System.nanoTime(), f, PanelLink.UP, fingerX[f], fingerY[f], false);
             pointerOfFinger[f] = -1;
         }, 28 * 16L + 300);
+    }
+
+    // ---- accessibility ----
+
+    private static final int ACCESS_STARTING = 0, ACCESS_SHOWN = 1, ACCESS_FAILED = 2, ACCESS_OFF = 3;
+    private int accessState = -1;      // main thread: the state last described
+    private String accessStatus = "";  // main thread: the status line last announced
+    private Runnable onAccessChange;   // main thread
+
+    /** Runs on the main thread after the panel's state changes (DirectTouch). */
+    void onAccessChange(Runnable r) {
+        onAccessChange = r;
+    }
+
+    /** The content description and announcements for screen readers. Main thread. */
+    private void updateAccess() {
+        Context c = getContext();
+        Device device = Device.current(c);
+        boolean isConnected;
+        synchronized (lock) { isConnected = connected; }
+        int state = failed ? ACCESS_FAILED : showsIos() ? ACCESS_SHOWN
+                : isConnected && link != null && !panelOn ? ACCESS_OFF : ACCESS_STARTING;
+        String line = status, detail = statusDetail;
+        String desc;
+        switch (state) {
+            case ACCESS_SHOWN: desc = device.words(c.getString(R.string.access_panel)).toString(); break;
+            case ACCESS_OFF: desc = device.words(c.getString(R.string.access_panel_off)).toString(); break;
+            case ACCESS_FAILED: desc = join(line, detail); break;
+            default:
+                desc = device.words(c.getString(R.string.access_panel_starting)).toString();
+                if (!line.isEmpty()) desc = join(desc, join(line, detail));
+        }
+        setContentDescription(desc);
+        setClickable(state == ACCESS_OFF);  // onTouchEvent does not use the flag
+        if (state == ACCESS_FAILED && accessState != ACCESS_FAILED) {
+            announceForAccessibility(desc);
+        } else if (state == ACCESS_SHOWN && accessState == ACCESS_STARTING) {
+            announceForAccessibility(device.words(c.getString(R.string.access_panel_started)));
+        } else if (state == ACCESS_STARTING && !line.isEmpty() && !line.equals(accessStatus)) {
+            announceForAccessibility(join(line, detail));
+        }
+        accessStatus = state == ACCESS_STARTING ? line : "";
+        accessState = state;
+        if (onAccessChange != null) onAccessChange.run();
+    }
+
+    private static String join(String a, String b) {
+        if (b == null || b.isEmpty()) return a;
+        if (a == null || a.isEmpty()) return b;
+        return a + ". " + b;
+    }
+
+    @Override
+    public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+        super.onInitializeAccessibilityNodeInfo(info);
+        if (isClickable()) {
+            info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,
+                    getContext().getString(R.string.access_side_button)));
+        }
+    }
+
+    /**
+     * A screen reader's click on a dark panel presses the side button, as a touch on it does;
+     * on the shown panel it does nothing (DirectTouch routes touches to iOS).
+     */
+    @Override
+    public boolean performClick() {
+        super.performClick();
+        if (link == null || panelOn || waking) return false;
+        link.key(PanelLink.USAGE_POWER, true);
+        link.key(PanelLink.USAGE_POWER, false);
+        return true;
     }
 
     void home() {

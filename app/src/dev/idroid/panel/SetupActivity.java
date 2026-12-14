@@ -82,6 +82,7 @@ public final class SetupActivity extends Activity {
         title = text(root, "", 28, WHITE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setPadding(0, dp(4), 0, dp(16));
+        Ui.heading(title);
 
         scroll = new ScrollView(this);
         body = new LinearLayout(this);
@@ -156,11 +157,34 @@ public final class SetupActivity extends Activity {
         step = s;
         render();
         scroll.scrollTo(0, 0);
+        // Screen reader focus moves to the new step's title.
+        title.post(() -> title.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null));
+    }
+
+    private int announcedTenth = -1;        // the last 10 % step of progress announced
+    private String announcedDetail = "";   // the last progress detail announced
+
+    /** Announces progress in 10 % steps, and a detail that is a state (waiting, paused, failed). */
+    private void announce(int permille, String detail, boolean state) {
+        int tenth = permille / 100;
+        if (tenth != announcedTenth) {
+            if (announcedTenth >= 0 && tenth > announcedTenth)
+                progress.announceForAccessibility(getString(R.string.access_progress, tenth * 10));
+            announcedTenth = tenth;
+        }
+        if (!state) detail = "";
+        if (!detail.equals(announcedDetail)) {
+            if (!detail.isEmpty()) progress.announceForAccessibility(detail);
+            announcedDetail = detail;
+        }
     }
 
     private void render() {
         body.removeAllViews();
         progress = null;
+        announcedTenth = -1;
+        announcedDetail = "";
         java.util.List<Step> steps = steps();
         int n = steps.indexOf(step), of = steps.size() - 1;
         stepLabel.setText(n <= 0 ? "" : getString(R.string.setup_step, n, of));
@@ -451,6 +475,7 @@ public final class SetupActivity extends Activity {
                 getSystemService(ClipboardManager.class).setPrimaryClip(
                         ClipData.newPlainText(getString(R.string.gpu_title), detail));
                 copy.setText(R.string.phantom_copied);
+                copy.announceForAccessibility(copy.getText());
             });
         }
     }
@@ -491,6 +516,7 @@ public final class SetupActivity extends Activity {
             copy.setOnClickListener(v -> {
                 getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("adb", Setup.PHANTOM_ADB_COMMANDS));
                 copy.setText(R.string.phantom_copied);
+                copy.announceForAccessibility(copy.getText());
             });
             button(row, getString(R.string.phantom_did_adb), v -> {
                 Setup.phantomLiftedWithAdb(this);
@@ -667,12 +693,14 @@ public final class SetupActivity extends Activity {
             progressText.setText(on ? installStep(this) + " · " + permille / 10 + " %" : "");
             progressDetail.setText(on ? FirmwareInstall.progressDetail(this) : "");
             progressDetail.setTextColor(GREY);
+            if (on) announce(permille, "", false);
             return;
         }
         FirmwareDownload.Status s = FirmwareDownload.status;
         boolean running = DownloadService.running();
         long done = running ? s.done : FirmwareDownload.have(this);
-        progress.setProgress((int) (done * 1000 / FirmwareDownload.total(this)));
+        int downloaded = (int) (done * 1000 / FirmwareDownload.total(this));
+        progress.setProgress(downloaded);
         progressText.setText(getString(R.string.firmware_progress, Setup.bytes(done), Setup.bytes(FirmwareDownload.total(this))));
         String detail = "";
         int color = GREY;
@@ -693,6 +721,8 @@ public final class SetupActivity extends Activity {
         }
         progressDetail.setText(detail);
         progressDetail.setTextColor(color);
+        if (running) announce(downloaded, detail, s.phase != FirmwareDownload.Phase.DOWNLOADING
+                && s.phase != FirmwareDownload.Phase.CONNECTING);
     }
 
     /**

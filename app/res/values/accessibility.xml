@@ -1,0 +1,64 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- The iOS screen (PanelView), as screen readers read it. -->
+    <string name="access_panel">iOS screen</string>
+    <string name="access_panel_off">iOS screen off</string>
+    <string name="access_panel_starting">iOS starting</string>
+    <string name="access_panel_started">iOS started</string>
+    <string name="access_side_button">Press side button</string>
+    <string name="access_home">Go to Home Screen</string>
+    <string name="access_move_left">Move to left edge</string>
+    <string name="access_move_right">Move to right edge</string>
+    <string name="access_move_up">Move up</string>
+    <string name="access_move_down">Move down</string>
+    <string name="access_notification_center">Notification Center</string>
+    <!-- The marks of a check line in the first-run guide (Ui.check). -->
+    <string name="access_check_ok">Passed</string>
+    <string name="access_check_error">Failed</string>
+    <string name="access_check_info">Note</string>
+    <string name="access_check_warn">Warning</string>
+    <string name="access_progress">%1$d percent</string>
+
+    <!-- The Mac's key strip (MacControls). -->
+    <string name="access_mac_keyboard">Keyboard</string>
+    <string name="access_mac_control">Control</string>
+    <string name="access_mac_option">Option</string>
+    <string name="access_mac_command">Command</string>
+    <string name="access_mac_left">Left arrow</string>
+    <string name="access_mac_up">Up arrow</string>
+    <string name="access_mac_down">Down arrow</string>
+    <string name="access_mac_right">Right arrow</string>
+    <string name="access_mac_command_space">Command Space</string>
+    <string name="access_mac_swap">Swap Option and Command</string>
+    <string name="access_mac_close">Close key strip</string>
+
+    <!-- DirectTouchService, in Android's accessibility settings. -->
+    <string name="direct_touch_service_label">iDroid Direct Touch</string>
+    <string name="direct_touch_service_description">Sends touches on the iOS screen in iDroid directly to iOS while explore by touch is on, for VoiceOver gestures. Touches on other controls go to the screen reader. Requires Android 11 or later.</string>
+
+    <!-- The notice in the iOS window while a screen reader is on and Direct Touch is off. -->
+    <string name="direct_touch_title">Direct Touch is off</string>
+    <string name="direct_touch_notice">Explore by touch is on, so touches on the iOS screen go to the Android screen reader instead of iOS. Turn on iDroid Direct Touch in Accessibility settings to send them to iOS for VoiceOver gestures.\n\nIf the service cannot be turned on, open App info for iDroid, then More options, then Allow restricted settings.</string>
+    <string name="direct_touch_open_settings">Accessibility settings</string>
+    <string name="direct_touch_not_now">Not now</string>
+    <string name="direct_touch_dont_show">Don\'t show again</string>
+
+    <!-- Settings, Accessibility group. -->
+    <string name="settings_accessibility">Accessibility</string>
+    <string name="settings_voiceover">VoiceOver with screen reader</string>
+    <string name="settings_voiceover_detail">At each boot, turns VoiceOver in iOS on or off when the Android screen reader has been turned on or off.</string>
+    <string name="settings_direct_touch">Direct Touch</string>
+    <string name="settings_direct_touch_detail">Touches on the iOS screen go to iOS while the iDroid Direct Touch service is on.</string>
+    <string name="settings_direct_touch_service">iDroid Direct Touch service</string>
+    <string name="settings_direct_touch_service_on">On. Opens Accessibility settings.</string>
+    <string name="settings_direct_touch_service_off">Off. Opens Accessibility settings.</string>
+    <string name="settings_direct_touch_unsupported">Direct Touch requires Android 11 or later.</string>
+    <string name="settings_keyboard">Hardware keyboard to iOS</string>
+    <string name="settings_keyboard_detail">Keys from a hardware keyboard go to iOS, including VoiceOver keyboard commands.</string>
+
+    <!-- Guest quick actions. -->
+    <string name="nav_direct_touch_off">Turn off Direct Touch</string>
+    <string name="nav_direct_touch_on">Turn on Direct Touch</string>
+    <string name="nav_direct_touch_now_off">Direct Touch off</string>
+    <string name="nav_direct_touch_now_on">Direct Touch on</string>
+</resources>

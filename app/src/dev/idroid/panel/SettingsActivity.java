@@ -94,8 +94,11 @@ public final class SettingsActivity extends Activity {
         }
     }
 
+    private TextView directTouchDetail;  // the service row's detail, while the main page shows it
+
     @Override protected void onResume() {
         super.onResume();
+        if (directTouchDetail != null) directTouchDetail.setText(directTouchState());
         if (resumedOnce && Device.current(this) == Device.MAC) {
             if (page == Page.MAIN && desktopDetail != null) desktopDetail.setText(desktopSummary());
             else if (page == Page.MAC_DESKTOP && !isFinishing() && !isDestroyed()) render();
@@ -141,6 +144,7 @@ public final class SettingsActivity extends Activity {
         back.setPadding(dp(8), 0, dp(12), dp(4));
         back.setContentDescription(getString(R.string.back));
         back.setOnClickListener(v -> goBack());
+        Ui.buttonRole(back);
         bar.addView(back);
         title = new TextView(this);
         title.setTextSize(28);
@@ -148,6 +152,7 @@ public final class SettingsActivity extends Activity {
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
+        Ui.heading(title);
         bar.addView(title);
         root.addView(bar);
 
@@ -201,11 +206,14 @@ public final class SettingsActivity extends Activity {
         hint = null;  // a choice's note belongs to the page it was made on
         render();
         scroll.scrollTo(0, 0);
+        // Screen reader focus moves to the new page's title.
+        title.post(() -> title.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null));
     }
 
     private void render() {
         body.removeAllViews();
-        updateDetail = logsDetail = desktopDetail = null;
+        updateDetail = logsDetail = desktopDetail = directTouchDetail = null;
         switch (page) {
             case MAIN: main(); break;
             case ABOUT: about(); break;
@@ -286,6 +294,7 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);
                     });
         }
+        if (current.ios()) accessibility();
         if (Device.current(this) == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
             PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
@@ -366,6 +375,31 @@ public final class SettingsActivity extends Activity {
         g = group(null);
         row(g, getString(R.string.settings_about), null, v -> go(Page.ABOUT));
         row(g, getString(R.string.settings_licenses), null, v -> go(Page.LICENSES));
+    }
+
+    /** VoiceOver, Direct Touch and the hardware keyboard (iPhone and iPad). */
+    private void accessibility() {
+        android.content.SharedPreferences prefs = ScreenReader.prefs(this);
+        LinearLayout g = group(getString(R.string.settings_accessibility));
+        ui.switchRow(g, getString(R.string.settings_voiceover), getString(R.string.settings_voiceover_detail),
+                prefs.getBoolean(ScreenReader.VOICEOVER, true),
+                (button, checked) -> prefs.edit().putBoolean(ScreenReader.VOICEOVER, checked).apply());
+        if (Build.VERSION.SDK_INT >= 30) {
+            ui.switchRow(g, getString(R.string.settings_direct_touch), getString(R.string.settings_direct_touch_detail),
+                    ScreenReader.directTouchWanted(this),
+                    (button, checked) -> prefs.edit().putBoolean(ScreenReader.DIRECT_TOUCH, checked).apply());
+            directTouchDetail = row(g, getString(R.string.settings_direct_touch_service), directTouchState(),
+                    v -> DirectTouch.openSettings(this));
+        }
+        ui.switchRow(g, getString(R.string.settings_keyboard), getString(R.string.settings_keyboard_detail),
+                prefs.getBoolean(IosKeyboard.ENABLED, false),
+                (button, checked) -> prefs.edit().putBoolean(IosKeyboard.ENABLED, checked).apply());
+        if (Build.VERSION.SDK_INT < 30) ui.footer(g, getString(R.string.settings_direct_touch_unsupported));
+    }
+
+    private String directTouchState() {
+        return getString(ScreenReader.directTouchEnabled(this)
+                ? R.string.settings_direct_touch_service_on : R.string.settings_direct_touch_service_off);
     }
 
     private void chooseRefreshMode(Gpu.RefreshMode current) {
@@ -809,6 +843,8 @@ public final class SettingsActivity extends Activity {
             pill.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             pill.setTextColor(active ? Color.BLACK : GREY);
             pill.setPadding(dp(7), dp(4), dp(7), dp(4));
+            pill.setSelected(active);
+            Ui.buttonRole(pill);
             if (active) {
                 GradientDrawable pillBg = new GradientDrawable();
                 pillBg.setColor(ui.accent);
@@ -839,6 +875,7 @@ public final class SettingsActivity extends Activity {
             ClipboardManager cm = getSystemService(ClipboardManager.class);
             if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("scrcpy", command));
             copyBtn.setText(R.string.mac_desktop_copied);
+            copyBtn.announceForAccessibility(copyBtn.getText());
         });
         ui.button(actions, getString(R.string.mac_desktop_share), v -> {
             try {
@@ -1043,6 +1080,7 @@ public final class SettingsActivity extends Activity {
         head.setPadding(0, dp(16), 0, dp(8));
         ImageView icon = new ImageView(this);
         icon.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);  // the name follows
         head.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(88)));
         TextView name = label(head, "iDroid", 24, WHITE);
         name.setTypeface(Typeface.DEFAULT_BOLD);

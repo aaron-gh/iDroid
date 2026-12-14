@@ -16,8 +16,8 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 /**
- * This device's languages, region, clock format, appearance and text size, motion
- * and bold text settings for iOS, before
+ * This device's languages, region, clock format, appearance and text size, motion,
+ * bold text and screen reader settings for iOS, before
  * each boot: `fwprep locale` (tools/fwprep/locale.go) writes the ones Android has changed
  * since it last wrote them, so a choice made in iOS's own Settings stays until Android's
  * changes. Without it iOS runs on UTC, in US English.
@@ -87,8 +87,8 @@ final class Locales {
     }
 
     /**
-     * Android's font size, "Remove animations" (or animations scaled to off) and bold text, as
-     * iOS's Text Size, Reduce Motion and Bold Text.
+     * Android's font size, "Remove animations" (or animations scaled to off), bold text and
+     * screen reader state, as iOS's Text Size, Reduce Motion, Bold Text and VoiceOver.
      */
     private static void accessibility(Context c, List<String> cmd) {
         cmd.add("-textsize");
@@ -103,6 +103,11 @@ final class Locales {
                 cmd.add("-boldtext");
                 cmd.add(weight > 0 ? "yes" : "no");
             }
+        }
+        String voiceOver = ScreenReader.voiceOver(c);
+        if (voiceOver != null) {
+            cmd.add("-voiceover");
+            cmd.add(voiceOver);
         }
     }
 

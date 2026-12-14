@@ -89,25 +89,25 @@ final class MacControls extends FrameLayout {
 
         bar.addView(keyChip("Esc", v -> tapHid(HID_ESCAPE, false)));
         bar.addView(keyChip("Tab", v -> tapHid(HID_TAB, false)));
-        ctrlBtn = keyChip("⌃", v -> toggleModifier(HID_LCTRL));
-        altBtn = keyChip("⌥", v -> toggleModifier(HID_LALT));
-        cmdBtn = keyChip("⌘", v -> toggleModifier(HID_LGUI));
+        ctrlBtn = keyChip("⌃", R.string.access_mac_control, v -> toggleModifier(HID_LCTRL));
+        altBtn = keyChip("⌥", R.string.access_mac_option, v -> toggleModifier(HID_LALT));
+        cmdBtn = keyChip("⌘", R.string.access_mac_command, v -> toggleModifier(HID_LGUI));
         bar.addView(ctrlBtn);
         bar.addView(altBtn);
         bar.addView(cmdBtn);
-        bar.addView(keyChip("←", v -> tapHid(HID_LEFT, false)));
-        bar.addView(keyChip("↑", v -> tapHid(HID_UP, false)));
-        bar.addView(keyChip("↓", v -> tapHid(HID_DOWN, false)));
-        bar.addView(keyChip("→", v -> tapHid(HID_RIGHT, false)));
-        bar.addView(keyChip("⌘Space", v -> {
+        bar.addView(keyChip("←", R.string.access_mac_left, v -> tapHid(HID_LEFT, false)));
+        bar.addView(keyChip("↑", R.string.access_mac_up, v -> tapHid(HID_UP, false)));
+        bar.addView(keyChip("↓", R.string.access_mac_down, v -> tapHid(HID_DOWN, false)));
+        bar.addView(keyChip("→", R.string.access_mac_right, v -> tapHid(HID_RIGHT, false)));
+        bar.addView(keyChip("⌘Space", R.string.access_mac_command_space, v -> {
             sendHid(HID_LGUI, true);
             tapHid(HID_SPACE, false);
             sendHid(HID_LGUI, false);
         }));
-        swapAltCmdBtn = keyChip("⌥↔⌘", v -> toggleSwapAltCmd());
+        swapAltCmdBtn = keyChip("⌥↔⌘", R.string.access_mac_swap, v -> toggleSwapAltCmd());
         styleChip(swapAltCmdBtn, swapAltCmd);
         bar.addView(swapAltCmdBtn);
-        bar.addView(keyChip("✕", v -> setKeyboardOpen(false)));
+        bar.addView(keyChip("✕", R.string.access_mac_close, v -> setKeyboardOpen(false)));
         barScroll.addView(bar);
 
         LayoutParams barLp = new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
@@ -125,6 +125,8 @@ final class MacControls extends FrameLayout {
         toggleBtn.setGravity(Gravity.CENTER);
         toggleBtn.setBackground(pill(0x991C1C1E, dp(20)));
         toggleBtn.setOnClickListener(v -> setKeyboardOpen(!keyboardOpen));
+        toggleBtn.setContentDescription(context.getString(R.string.access_mac_keyboard));
+        Ui.buttonRole(toggleBtn);
         LayoutParams btnLp = new LayoutParams(dp(44), dp(40), Gravity.BOTTOM | Gravity.END);
         btnLp.rightMargin = dp(14);
         btnLp.bottomMargin = dp(14);
@@ -137,6 +139,7 @@ final class MacControls extends FrameLayout {
         externalBtn.setMaxWidth(dp(240));
         externalBtn.setPadding(dp(12), dp(8), dp(12), dp(8));
         externalBtn.setVisibility(GONE);
+        Ui.buttonRole(externalBtn);
         externalBtn.setOnClickListener(v -> {
             if (onExternalToggle != null) onExternalToggle.run();
         });
@@ -357,6 +360,12 @@ final class MacControls extends FrameLayout {
         }
     }
 
+    private TextView keyChip(String label, int description, OnClickListener click) {
+        TextView tv = keyChip(label, click);
+        tv.setContentDescription(getContext().getString(description));
+        return tv;
+    }
+
     private TextView keyChip(String label, OnClickListener click) {
         TextView tv = new TextView(getContext());
         tv.setText(label);
@@ -370,10 +379,12 @@ final class MacControls extends FrameLayout {
         lp.rightMargin = dp(3);
         tv.setLayoutParams(lp);
         tv.setOnClickListener(click);
+        Ui.buttonRole(tv);
         return tv;
     }
 
     private void styleChip(TextView tv, boolean active) {
+        tv.setSelected(active);  // a latched modifier, the swap: read as selected
         tv.setTextColor(active ? Color.BLACK : 0xFFF5F5F7);
         tv.setBackground(pill(active ? 0xFF3DDC84 : 0xFF2C2C2E, dp(10)));
     }

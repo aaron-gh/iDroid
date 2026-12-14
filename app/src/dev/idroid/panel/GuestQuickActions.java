@@ -159,8 +159,17 @@ final class GuestQuickActions {
         LinearLayout top = row(box);
         button(top, R.drawable.nav_assist, R.string.nav_enable_assist, () -> guest('E'));
         ImageButton control = button(top, R.drawable.nav_control, R.string.nav_control, () -> guest('C'));
-        control.setContentDescription(activity.getString(R.string.nav_control_hint));
         control.setOnLongClickListener(v -> { close(); guest('N'); return true; });
+        control.setTooltipText(activity.getString(R.string.nav_control_hint));
+        control.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                        activity.getString(R.string.access_notification_center)));
+            }
+        });
         LinearLayout middle = row(box);
         button(middle, R.drawable.nav_wifi, R.string.nav_wifi, () -> guest('W'));
         button(middle, R.drawable.nav_location, R.string.nav_location, () -> guest('L'));
@@ -168,10 +177,20 @@ final class GuestQuickActions {
         button(bottom, R.drawable.nav_switch, R.string.nav_switch,
                 () -> activity.startActivity(new Intent(activity, SettingsActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
         bottom.addView(new HoldPower(), cell());
+        if (DirectTouchService.connected()) {
+            boolean on = ScreenReader.directTouchWanted(activity);
+            LinearLayout access = row(box);
+            button(access, R.drawable.nav_direct_touch, on ? R.string.nav_direct_touch_off : R.string.nav_direct_touch_on, () -> {
+                ScreenReader.prefs(activity).edit().putBoolean(ScreenReader.DIRECT_TOUCH, !on).apply();
+                panel.announceForAccessibility(activity.getString(on ? R.string.nav_direct_touch_now_off
+                        : R.string.nav_direct_touch_now_on));
+            });
+        }
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
         scroll.addView(box);
         dialog.setContentView(scroll);
         Window w = dialog.getWindow();
+        w.setTitle(activity.getString(R.string.nav_title));  // the window name screen readers announce
         w.setBackgroundDrawable(ui.sheet(dp(24)));
         if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
         w.setLayout(dp(206), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);

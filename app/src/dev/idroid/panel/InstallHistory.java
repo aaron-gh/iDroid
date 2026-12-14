@@ -67,7 +67,9 @@ final class InstallHistory {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout card = column();
         card.setPadding(dp(20), dp(17), dp(20), dp(6));
-        label(card, activity.getString(R.string.ipa_history), 19, ui.textPrimary).setGravity(Gravity.CENTER);
+        TextView heading = label(card, activity.getString(R.string.ipa_history), 19, ui.textPrimary);
+        heading.setGravity(Gravity.CENTER);
+        Ui.heading(heading);
         card.addView(progress, -1, dp(12));
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(rows, -1, -2);
@@ -77,6 +79,7 @@ final class InstallHistory {
         close.setMinHeight(dp(48));
         close.setGravity(Gravity.CENTER);
         close.setOnClickListener(v -> dialog.dismiss());
+        Ui.buttonRole(close);
         dialog.setContentView(card);
         Window w = dialog.getWindow();
         w.setBackgroundDrawable(ui.sheet(dp(24)));
@@ -120,6 +123,7 @@ final class InstallHistory {
             rows.addView(line, -1, 1);
             LinearLayout item = column();
             item.setPadding(0,dp(10),0,dp(10));
+            if (Build.VERSION.SDK_INT >= 28) item.setScreenReaderFocusable(true);  // a job is read as one
             rows.addView(item, -1, -2);
             boolean running = !j.finished() && !"recovery".equals(j.stage);
             active |= running;

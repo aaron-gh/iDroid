@@ -11,6 +11,8 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 
@@ -41,6 +43,36 @@ final class QuickButton extends FrameLayout {
         button.setOnClickListener(v -> show.run());
         button.setOnLongClickListener(v -> { home.run(); return true; });
         button.setOnTouchListener(this::touch);
+        button.setAccessibilityDelegate(new AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.addAction(new AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                        context.getString(R.string.access_home)));
+                info.addAction(new AccessibilityAction(right ? R.id.access_move_left : R.id.access_move_right,
+                        context.getString(right ? R.string.access_move_left : R.string.access_move_right)));
+                if (height > 0f) info.addAction(new AccessibilityAction(R.id.access_move_up,
+                        context.getString(R.string.access_move_up)));
+                if (height < 1f) info.addAction(new AccessibilityAction(R.id.access_move_down,
+                        context.getString(R.string.access_move_down)));
+            }
+
+            @Override
+            public boolean performAccessibilityAction(View host, int action, android.os.Bundle args) {
+                if (action == R.id.access_move_left || action == R.id.access_move_right) {
+                    right = action == R.id.access_move_right;
+                } else if (action == R.id.access_move_up) {
+                    height = Math.max(0f, height - 0.1f);
+                } else if (action == R.id.access_move_down) {
+                    height = Math.min(1f, height + 0.1f);
+                } else {
+                    return super.performAccessibilityAction(host, action, args);
+                }
+                prefs.edit().putBoolean(RIGHT, right).putFloat(HEIGHT, height).apply();
+                requestLayout();
+                return true;
+            }
+        });
         int size = Math.round(48 * density);
         addView(button, size, size);
     }

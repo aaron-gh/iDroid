@@ -120,6 +120,8 @@ final class Ui {
         if (heading != null) {
             TextView h = label(body, heading.toUpperCase(Locale.getDefault()), 13, textSecondary);
             h.setPadding(dp(16), dp(24), dp(16), 0);
+            h.setContentDescription(heading);  // not spelled out as capitals
+            heading(h);
         }
         LinearLayout g = new LinearLayout(a);
         g.setOrientation(LinearLayout.VERTICAL);
@@ -184,7 +186,7 @@ final class Ui {
      * A row that carries a view on its right instead of a chevron (a switch, a value): the
      * label on the left, the view on the right, the whole row tappable if asked.
      */
-    void controlRow(LinearLayout group, String label, String detail, View control, View.OnClickListener click) {
+    LinearLayout controlRow(LinearLayout group, String label, String detail, View control, View.OnClickListener click) {
         separator(group);
         LinearLayout r = new LinearLayout(a);
         r.setGravity(Gravity.CENTER_VERTICAL);
@@ -201,6 +203,7 @@ final class Ui {
         r.addView(texts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         r.addView(control);
         group.addView(r);
+        return r;
     }
 
     /**
@@ -213,7 +216,28 @@ final class Ui {
         android.widget.Switch toggle = new android.widget.Switch(a);
         toggle.setChecked(on);
         toggle.setOnCheckedChangeListener(changed);
-        controlRow(group, label, detail, toggle, v -> toggle.toggle());
+        // The row is the one control: a tap on the switch reaches the row, and a screen reader
+        // reads the row as a switch with its state.
+        toggle.setClickable(false);
+        toggle.setFocusable(false);
+        toggle.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout r = controlRow(group, label, detail, toggle, v -> toggle.toggle());
+        r.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.Switch.class.getName());
+                info.setCheckable(true);
+                info.setChecked(toggle.isChecked());
+            }
+
+            @Override
+            public void onInitializeAccessibilityEvent(View host, android.view.accessibility.AccessibilityEvent event) {
+                super.onInitializeAccessibilityEvent(host, event);
+                event.setClassName(android.widget.Switch.class.getName());
+                event.setChecked(toggle.isChecked());
+            }
+        });
         return toggle;
     }
 
@@ -232,7 +256,10 @@ final class Ui {
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
         mark.setMinWidth(dp(28));
+        mark.setContentDescription(a.getString(color == ok ? R.string.access_check_ok : color == error
+                ? R.string.access_check_error : color == info ? R.string.access_check_info : R.string.access_check_warn));
         row.addView(mark);
+        if (android.os.Build.VERSION.SDK_INT >= 28) row.setScreenReaderFocusable(true);  // one line, read as one
         LinearLayout words = new LinearLayout(a);
         words.setOrientation(LinearLayout.VERTICAL);
         TextView l = new TextView(a);
@@ -290,6 +317,24 @@ final class Ui {
         p.setProgressBackgroundTintList(ColorStateList.valueOf(line));
         parent.addView(p, wrap(top));
         return p;
+    }
+
+    // ---- accessibility ----
+
+    /** Marks a view as a heading for screen readers (Android 9 and later). */
+    static void heading(View v) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
+    }
+
+    /** Gives a view that acts as a button (a glyph in a TextView) the button role. */
+    static void buttonRole(View v) {
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(Button.class.getName());
+            }
+        });
     }
 
     // ---- buttons (the guide's own) ----

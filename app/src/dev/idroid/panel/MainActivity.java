@@ -39,6 +39,8 @@ public final class MainActivity extends Activity {
     private volatile long guestAt;   // when iOS's last came
     private PanelView panel;
     private GuestQuickActions quickActions;
+    private DirectTouch directTouch;  // iPhone and iPad: touches to iOS while a screen reader is on
+    private IosKeyboard keyboard;     // iPhone and iPad: hardware keyboard keys to iOS
     private HomeReady homeReady;
     private DisplayManager displayManager;
     private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
@@ -184,6 +186,11 @@ public final class MainActivity extends Activity {
         panel = new PanelView(this);
         link = new PanelLink(panel, this);
         panel.setLink(link);
+        if (device.ios()) {
+            directTouch = new DirectTouch(this, panel);
+            panel.onAccessChange(directTouch::update);
+            keyboard = new IosKeyboard(this, panel);
+        }
         if (device.ios()) LocationLink.ask(this);  // where it is, for iOS's Location Services (asked once)
         if (device.ios()) homeReady = new HomeReady(this, panel, new GuestShare(this, device.home(this)));
         if (watch) setContentView(withWatchCase(panel));
@@ -356,6 +363,7 @@ public final class MainActivity extends Activity {
             return true;
         }
         if (macControls != null && macControls.handleKeyEvent(e)) return true;
+        if (keyboard != null && hasWindowFocus() && keyboard.handle(e, link)) return true;
         int usage;
         switch (e.getKeyCode()) {
             case KeyEvent.KEYCODE_ENTER:
@@ -564,6 +572,7 @@ public final class MainActivity extends Activity {
         super.onPictureInPictureModeChanged(small, config);
         if (panel == null) return;
         if (quickActions != null) quickActions.setActive(resumed && !small);
+        if (directTouch != null) directTouch.update();
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
             panel.cancelTouches();
@@ -609,11 +618,17 @@ public final class MainActivity extends Activity {
         updatePip();
         WindowBrightness.apply(this);
         applyImmersiveMode();
+        if (directTouch != null) {
+            directTouch.setActive(hasWindowFocus());
+            DirectTouch.notice(this);
+        }
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        if (directTouch != null) directTouch.setActive(false);
+        if (keyboard != null) keyboard.releaseAll(link);
         returnKey.cancel();
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
@@ -658,6 +673,7 @@ public final class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         View decor = getWindow().peekDecorView();
         if (hasFocus) GuestClipboard.onPanelFocus(this);
+        if (directTouch != null) directTouch.setActive(hasFocus && resumed);
         if (hasFocus) {
             if (decor != null) decor.removeCallbacks(releaseModifiersIfUnfocused);
             WindowBrightness.apply(this);
@@ -668,6 +684,7 @@ public final class MainActivity extends Activity {
             applyImmersiveMode();
         } else {
             returnKey.cancel();
+            if (keyboard != null) keyboard.releaseAll(link);
             if (macControls != null) scheduleModifierRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
         }
