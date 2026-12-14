@@ -4,10 +4,12 @@ package dev.idroid.panel;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.database.ContentObserver;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -38,18 +40,25 @@ final class MotionSensors implements SensorEventListener {
 
     private final Context context;
     private final SensorManager manager;
+    private final DisplayManager displayManager;
     private final ContentResolver resolver;
     private final PanelLink link;
     private final Sensor[] sensors = new Sensor[4];
     private final int[] micros = new int[6];  // what each is on at; 0: off
     private final HandlerThread thread = new HandlerThread("motion-sensors");
     private final Handler handler;
+    private final ContentObserver autoRotateObserver;
+    private final DisplayManager.DisplayListener displayListener;
+    // Read and written on `handler` only.
+    private int cachedRotation = Surface.ROTATION_0;
+    private boolean autoRotate;
 
     MotionSensors(Context context, PanelLink link) {
         this.context = context;
         this.link = link;
         resolver = context.getContentResolver();
         manager = (SensorManager) context.getSystemService(Context.SENSOR_SERVICE);
+        displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         sensors[ACCELEROMETER] = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         sensors[GYRO] = first(Sensor.TYPE_GYROSCOPE_UNCALIBRATED, Sensor.TYPE_GYROSCOPE);
         sensors[MAGNETOMETER] = first(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED, Sensor.TYPE_MAGNETIC_FIELD);
@@ -59,6 +68,23 @@ final class MotionSensors implements SensorEventListener {
         gravity = sensors[ACCELEROMETER];
         thread.start();
         handler = new Handler(thread.getLooper());
+        displayListener = new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) { cachedRotation = readDisplayRotation(); }
+            @Override public void onDisplayRemoved(int id) { cachedRotation = readDisplayRotation(); }
+            @Override public void onDisplayChanged(int id) { cachedRotation = readDisplayRotation(); }
+        };
+        if (displayManager != null) displayManager.registerDisplayListener(displayListener, handler);
+        autoRotateObserver = new ContentObserver(handler) {
+            @Override public void onChange(boolean selfChange) {
+                autoRotate = readAutoRotate();
+            }
+        };
+        resolver.registerContentObserver(
+                Settings.System.getUriFor(Settings.System.ACCELEROMETER_ROTATION), false, autoRotateObserver);
+        handler.post(() -> {
+            cachedRotation = readDisplayRotation();
+            autoRotate = readAutoRotate();
+        });
     }
 
     private Sensor first(int type, int otherwise) {
@@ -69,6 +95,7 @@ final class MotionSensors implements SensorEventListener {
     /** iOS wants a sample of `sensor` every `us` microseconds; 0: none. */
     synchronized void rate(int sensor, int us) {
         if (sensor < 1 || sensor > 5 || micros[sensor] == us) return;
+        if (us != 0) handler.post(() -> cachedRotation = readDisplayRotation());
         if (sensor == DEVICE_MOTION) {
             if (rotation == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(motion);
@@ -83,7 +110,10 @@ final class MotionSensors implements SensorEventListener {
             if (micros[sensor] != 0) manager.unregisterListener(orientation);
             micros[sensor] = us;
             held = 0;
-            if (us != 0) manager.registerListener(orientation, gravity, SensorManager.SENSOR_DELAY_UI, handler);
+            if (us != 0) {
+                handler.post(() -> autoRotate = readAutoRotate());
+                manager.registerListener(orientation, gravity, SensorManager.SENSOR_DELAY_UI, handler);
+            }
         } else {
             if (sensors[sensor] == null) return;
             if (micros[sensor] != 0) manager.unregisterListener(this, sensors[sensor]);
@@ -102,10 +132,16 @@ final class MotionSensors implements SensorEventListener {
 
     void quit() {
         off();
+        if (displayManager != null) displayManager.unregisterDisplayListener(displayListener);
+        resolver.unregisterContentObserver(autoRotateObserver);
         thread.quitSafely();
     }
 
-    private int displayRotation() {
+    private boolean readAutoRotate() {
+        return Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) != 0;
+    }
+
+    private int readDisplayRotation() {
         Display d = null;
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -127,7 +163,7 @@ final class MotionSensors implements SensorEventListener {
         // Sensor events are stamped on elapsedRealtimeNanos' clock, the link's is the
         // monotonic one (System.nanoTime), which stops while the phone sleeps.
         long nanos = e.timestamp - (SystemClock.elapsedRealtimeNanos() - System.nanoTime());
-        int rot = displayRotation();
+        int rot = cachedRotation;
         float sx = MotionAxes.remapX(rot, v[0], v[1]);
         float sy = MotionAxes.remapY(rot, v[0], v[1]);
         Sensor s = e.sensor;
@@ -146,6 +182,7 @@ final class MotionSensors implements SensorEventListener {
     private final float[] lastRate = new float[3], lastAcceleration = new float[3];
     private long rateTime, accelerationTime;
     private final float[] quaternion = new float[4];
+    private final float[] motionSample = new float[10];
     private final SensorEventListener motion = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
@@ -163,9 +200,10 @@ final class MotionSensors implements SensorEventListener {
                 accelerationTime = e.timestamp;
                 return;
             }
-            int rot = displayRotation();
+            int rot = cachedRotation;
             SensorManager.getQuaternionFromVector(quaternion, e.values);  // w, x, y, z
-            float[] m = new float[10];
+            float[] m = motionSample;
+            java.util.Arrays.fill(m, 0f);
             MotionAxes.remapQuaternion(rot, quaternion, m);
             if (Math.abs(e.timestamp - rateTime) < 100_000_000L) {
                 m[4] = MotionAxes.remapX(rot, lastRate[0], lastRate[1]);
@@ -201,8 +239,8 @@ final class MotionSensors implements SensorEventListener {
     private final SensorEventListener orientation = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent e) {
-            int now = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 0
-                    ? 1 : MotionAxes.fromGravity(e.values, G, displayRotation(), held);
+            int now = !autoRotate
+                    ? 1 : MotionAxes.fromGravity(e.values, G, cachedRotation, held);
             if (now == 0 || (now == held && !reportOrientation)) return;
             reportOrientation = false;
             held = now;
