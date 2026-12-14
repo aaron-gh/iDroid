@@ -1993,6 +1993,10 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             return true;
         }
         if (zoomButton != null && zoomTouch(e)) return true;
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_UP)
+                && android.util.Log.isLoggable(AudioLink.LATENCY_TAG, android.util.Log.DEBUG))
+            android.util.Log.d(AudioLink.LATENCY_TAG, (action == MotionEvent.ACTION_DOWN ? "down " : "up ")
+                    + e.getEventTime() + " handled " + SystemClock.uptimeMillis());
         trackScroll(e);
         switch (action) {
             case MotionEvent.ACTION_DOWN:

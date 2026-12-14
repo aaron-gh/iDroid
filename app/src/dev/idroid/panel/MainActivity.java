@@ -760,7 +760,9 @@ public final class MainActivity extends Activity {
         volumeStream = accessibilityAudio ? android.media.AudioManager.STREAM_ACCESSIBILITY
                 : android.media.AudioManager.STREAM_MUSIC;
         maxVolume = Math.max(1, audio.getStreamMaxVolume(volumeStream));
-        final AudioLink startSound = new AudioLink(accessibilityAudio);
+        // While a screen reader is on, the track keeps running between VoiceOver's utterances.
+        final AudioLink startSound = new AudioLink(accessibilityAudio,
+                Device.current(this).ios() && ScreenReader.on(this) ? 30_000 : 0);
         sound = startSound;
         syncMacDisplay();
         new Thread(() -> {  // (it looks for a running system over the network first)

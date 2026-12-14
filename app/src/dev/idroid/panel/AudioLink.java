@@ -51,13 +51,22 @@ final class AudioLink {
     private volatile int latencyMs;
     /** Plays as accessibility audio (ScreenReader.ACCESSIBILITY_AUDIO) instead of media. */
     private final boolean accessibility;
+    /**
+     * How long the track keeps running on silence after a sound, so that the next one starts
+     * without the track's start-up delay (VoiceOver speaks in short bursts). 0: it stops once
+     * the sound has played.
+     */
+    private final long keepAliveMs;
+    /** `adb shell setprop log.tag.iDroidLatency DEBUG`: when each sound's first samples arrive. */
+    static final String LATENCY_TAG = "iDroidLatency";
 
     AudioLink() {
-        this(false);
+        this(false, 0);
     }
 
-    AudioLink(boolean accessibility) {
+    AudioLink(boolean accessibility, long keepAliveMs) {
         this.accessibility = accessibility;
+        this.keepAliveMs = keepAliveMs;
     }
 
     /**
@@ -146,6 +155,7 @@ final class AudioLink {
                 boolean rateAdjustable = true;
                 boolean trackActive = false;
                 long drainDeadline = 0;
+                long idleSince = 0;  // keeping the track running on silence since then, or 0
                 int halLatencyMs = DEFAULT_HAL_MS;
                 while (running) {
                     if (trackActive && carry == 0) {
@@ -194,6 +204,28 @@ final class AudioLink {
                                 s.setSoTimeout(Math.max(1, waitMs));
                                 continue;
                             }
+                            if (keepAliveMs > 0) {
+                                if (idleSince == 0) idleSince = now;
+                                if (now - idleSince < keepAliveMs) {
+                                    // Silence up to the cushion, so that a new sound queues behind
+                                    // at most `target` frames of it.
+                                    int head = track.getPlaybackHeadPosition();
+                                    if (head - lastHead > 0) {
+                                        played += head - lastHead;
+                                        lastHead = head;
+                                    }
+                                    long queued = written - played;
+                                    if (queued < target) {
+                                        int pad = (int) (target - Math.max(0, queued));
+                                        writeFully(track, cushion, pad * frame);
+                                        written += pad;
+                                    }
+                                    latencyMs = 0;
+                                    s.setSoTimeout(Math.max(1, TARGET_MS / 2));
+                                    continue;
+                                }
+                            }
+                            idleSince = 0;
                             track.stop();
                             if (rateAdjustable && playing != rate) {
                                 track.setPlaybackRate(rate);
@@ -208,6 +240,10 @@ final class AudioLink {
                         continue;
                     }
                     if (n < 0) break;
+                    if ((!trackActive || idleSince != 0) && Log.isLoggable(LATENCY_TAG, Log.DEBUG))
+                        Log.d(LATENCY_TAG, "audio " + android.os.SystemClock.uptimeMillis()
+                                + (trackActive ? " running" : " start"));
+                    idleSince = 0;
                     if (drainDeadline != 0) {
                         drainDeadline = 0;
                         if (trackActive) s.setSoTimeout(IDLE_MS);
