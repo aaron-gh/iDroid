@@ -5,8 +5,8 @@ deeper references under `docs/` and `gpu/` only when your task touches those are
 
 ## Project overview
 
-iDroid runs the user space of an unmodified iOS firmware (`iOS 27.2.1` / `24B156` for
-`iPhone14,7`) natively on arm64 Android inside an ordinary app, without root or CPU
+iDroid runs the user space of an unmodified iOS firmware (`iOS 27.3` / `24C69` for
+`iPhone14,7`; roots made from `iOS 27.2.1` / `24B156` still boot) natively on arm64 Android inside an ordinary app, without root or CPU
 emulation:
 
 - **`ikernel`** (`kernel/`, C++20) stands in for XNU, trapping guest `svc #0x80` via
