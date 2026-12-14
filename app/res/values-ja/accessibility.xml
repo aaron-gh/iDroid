@@ -68,6 +68,6 @@
     <string name="access_step_voiceover_on">iOS では最初の起動から VoiceOver がオンです。</string>
     <string name="access_step_voiceover_off">iDroid は VoiceOver をオンにしません。</string>
     <string name="access_step_actions">iOS 画面のクイックアクションボタンはスクリーンリーダーで操作できます。ホーム、Appスイッチャー、サイドボタン、コントロールセンター、設定があります。同じコマンドは iOS 画面に対するスクリーンリーダーのアクションにもあります。</string>
-    <string name="access_step_keyboard">ハードウェアキーボードのキーは、VoiceOver のキーボードコマンドも含めて iOS に送られます。SandFly では、iDroid へのキーの受け渡しをオンにしてください。</string>
+    <string name="access_step_keyboard">ハードウェアキーボードのキーは、VoiceOver のキーボードコマンドも含めて iOS に送られます。SandFly のキーボード入力のオン・オフのコマンドは SandFly に残ります。</string>
     <string name="first_boot_screen_reader">スクリーンリーダーでは、クイックアクションボタンか iOS 画面に対するスクリーンリーダーのアクションで、ホーム、Appスイッチャー、サイドボタンを使えます。</string>
 </resources>

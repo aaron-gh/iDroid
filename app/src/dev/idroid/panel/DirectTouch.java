@@ -31,11 +31,12 @@ final class DirectTouch {
     private boolean active;
     private final ViewTreeObserver.OnGlobalLayoutListener layout = this::update;
     private final SharedPreferences.OnSharedPreferenceChangeListener changed = (p, key) -> {
-        if (ScreenReader.DIRECT_TOUCH.equals(key)) update();
+        if (ScreenReader.DIRECT_TOUCH.equals(key) || IosKeyboard.ENABLED.equals(key)) update();
     };
     private final int[] at = new int[2];
     private final Rect r = new Rect();
     private final SandFlyDirectTouch sandFly;
+    private final SandFlyKeyboardInput sandFlyKeys;  // keys to iOS (IosKeyboard) while the region is
     private boolean regionOn;  // the last region was not empty
 
     DirectTouch(Activity activity, PanelView panel) {
@@ -43,12 +44,18 @@ final class DirectTouch {
         this.panel = panel;
         prefs = ScreenReader.prefs(activity);
         sandFly = new SandFlyDirectTouch(activity, this::update);
+        sandFlyKeys = new SandFlyKeyboardInput(activity, this::update);
     }
 
     /** Connects to SandFly while the activity is started (onStart to onStop). */
     void setStarted(boolean started) {
-        if (started) sandFly.bind();
-        else sandFly.unbind();
+        if (started) {
+            sandFly.bind();
+            sandFlyKeys.bind();
+        } else {
+            sandFly.unbind();
+            sandFlyKeys.unbind();
+        }
     }
 
     /** True when touches can go to iOS: SandFly's API or DirectTouchService is connected. */
@@ -80,8 +87,9 @@ final class DirectTouch {
         Display d = activity.getWindow().getDecorView().getDisplay();
         int display = d != null ? d.getDisplayId() : Display.DEFAULT_DISPLAY;
         Region region = new Region();
-        if (active && !activity.isInPictureInPictureMode() && panel.isShown() && panel.showsIos()
-                && ScreenReader.directTouchWanted(activity)) {
+        boolean front = active && !activity.isInPictureInPictureMode() && panel.isShown() && panel.showsIos();
+        sandFlyKeys.take(front && IosKeyboard.enabled(activity));
+        if (front && ScreenReader.directTouchWanted(activity)) {
             panel.getLocationOnScreen(at);
             region.set(at[0], at[1], at[0] + panel.getWidth(), at[1] + panel.getHeight());
             View content = activity.findViewById(android.R.id.content);

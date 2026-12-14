@@ -25,9 +25,11 @@
          front: asked at the first start, never in the background. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <!-- SandFly's Direct Touch API (SandFlyDirectTouch): touches on the iOS screen to iOS
-         while SandFly is the screen reader. -->
+    <!-- SandFly's Direct Touch and keyboard input APIs (SandFlyDirectTouch,
+         SandFlyKeyboardInput): touches on the iOS screen and hardware keys to iOS while SandFly
+         is the screen reader. -->
     <uses-permission android:name="io.github.aaron_gh.sandfly.permission.DIRECT_TOUCH" />
+    <uses-permission android:name="io.github.aaron_gh.sandfly.permission.KEYBOARD_INPUT" />
     <queries>
         <package android:name="io.github.aaron_gh.sandfly" />
     </queries>
