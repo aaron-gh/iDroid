@@ -79,8 +79,8 @@ func adrpAdd(pc uint64, r uint32, addr uint64) (uint32, uint32) {
 // Code patches, by unslid address (a patch already made is left; expect, where given, is
 // what must be there otherwise, and so is what sum is of: the way to check the firmware's
 // instructions without having them here). New ones go here; `fwprep cache -patch-only` adds them to
-// a prepared cache. These are iOS 27.2.1's (24B156); codePatches24C69 has the same patches for
-// iOS 27.3, and a new patch goes into both.
+// a prepared cache. These are iOS 27.2.1's (24B156); codePatches27_3 has the same patches for
+// iOS 27.3 and 27.3.1, and a new patch goes into both (fw/port_patches.py makes it for 27.3).
 var codePatches = []codePatch{
 	// QuartzCore: no Metal device exists, so the window server composites in software.
 	// CA::WindowServer::AccelServer::renderer() becomes a jump to Server::sw_renderer()
@@ -421,20 +421,6 @@ var poster24B156 = posterAddrs{
 	ret:             0x222D566B4,
 }
 
-var poster24C69 = posterAddrs{
-	pc:              0x21F7971A0,
-	begin:           0x184B2F188,
-	current:         0x18483E54C,
-	layer:           0x220001B40,
-	renderInContext: 0x1F636F1D0,
-	msgSend:         0x220000800,
-	image:           0x184B2F190,
-	claim:           0x220101260,
-	end:             0x18499836C,
-	release:         0x2200F6BA0,
-	ret:             0x21F7973E4,
-}
-
 // PBFHomeScreenPreviewImageBuilder holds the view in x24, its scale in
 // d8 and its pixel dimensions in d9/d10 (24B156 and 24C69). Draw its layer into a UIKit bitmap
 // at that scale. Hand the retained UIImage in x28 to the usual return path.
@@ -516,35 +502,164 @@ func layeredIconCache() []uint32 {
 	return w
 }
 
-// The same patches for iOS 27.3 (24C69, iPhone14,7). The code at each place is the
-// 24B156 code at its new address; the words that reach other code reach it at its new
-// address too.
-var codePatches24C69 = []codePatch{
-	{addr: 0x18433CDC4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x18433CDC4, 0x1846AE5C4)}},
-	{addr: 0x1846FA02C, words: []uint32{0xD2800000, 0xD65F03C0}},
-	{addr: 0x1CC538FDC, expect: []uint32{0xD503237F}, words: []uint32{cbz64(0x1CC538FDC, 1, 0x1CC571B94)}},
-	// mov x0, x21; mov x1, x20; bl Context::add_surface; b found
+// The patches of codePatches for iOS and iPadOS 27.3 (24C69) and 27.3.1 (24C101), whose
+// caches have every image at the same address and the same code at each of these places: the
+// same changes at the new addresses, in codePatches' order, with what each word reaches made
+// again for there (fw/port_patches.py, then checked by hand where the code around a patch
+// differs). See codePatches for what each does. PosterBoard's three instance URL patches
+// (#4387) are not here: 27.3 checks the contents URL itself and goes on without it.
+// The flags are codePatches' and mean the same: an iPad's cache of these builds gets the
+// patches for the pad as with 27.2.1 (knownCaches).
+var codePatches27_3 = []codePatch{
+	// codePatches' 0x184301BB4
+	{addr: 0x18433CDC4, expect: []uint32{0xD503237F},
+		words: []uint32{0x140DC600}},
+	// codePatches' 0x1843D6800
+	{addr: 0x184411A18, sum: "8b3b581f56412ca9ec38b6012a149fedef4e60d9e607670a29d4c888a4babdca",
+		words: []uint32{0x8B000E75}},
+	// codePatches' 0x1846BA540
+	{addr: 0x1846FA02C,
+		words: []uint32{0xD2800000, 0xD65F03C0}},
+	// codePatches' 0x1CADFADFC
+	{addr: 0x1CC538FDC, expect: []uint32{0xD503237F},
+		words: []uint32{0xB41C5DC1}},
+	// codePatches' 0x18434F8C4
 	{addr: 0x18438ABD0, sum: "072d8bf104fb7a973824ad98a1297d36b92f4776f6044efeddc81dfea68dd40d",
-		words: []uint32{0xAA1503E0, 0xAA1403E1, 0x94029951, branch(0x18438ABDC, 0x18438AC08)}},
-	// adrp/ldr x0 from NUSoftwareRenderer's superref (0x1E16A2098), bl objc_alloc's stub,
-	// mov x2, x19, bl initWithOptions:'s stub, b to the Metal branch's tail.
+		words: []uint32{0xAA1503E0, 0xAA1403E1, 0x94029951, 0x1400000B}},
+	// codePatches' 0x1BFA6F470
 	{addr: 0x1C0B14120, sum: "75e60decce9b02cf5477f36eab08c8eeb6a93272ed691de0503035b5bf2801d7",
-		words: []uint32{0xD0105C68, 0xF9404D00, 0x95D8EC26, 0xAA1303E2, 0x97D5BE9C, branch(0x1C0B14134, 0x1C0B140FC)}},
+		words: []uint32{0xD0105C68, 0xF9404D00, 0x97D7876A, 0xAA1303E2, 0x97D5BE9C, 0x17FFFFF2}},
+	// codePatches' 0x1A59AD2A8
 	{addr: 0x1A5DD7D6C, sum: "4c0d54625dce1aea8415f5130841cfedf77f40b634e83484e881b3f891b9c434",
-		words: []uint32{0x948AD11D}}, // bl internalSWContextWithOptions:
+		words: []uint32{0x948AD11D}},
+	// codePatches' 0x1A59AD100
 	{addr: 0x1A5DD7BC4, sum: "e6e0c83a03401f664e9075aeed341daf28fddc1292b8a5d2bb47827196dc7c65",
-		words: []uint32{0xD503201F}}, // tbz -> nop
+		words: []uint32{0xD503201F}},
+	// codePatches' 0x1843DA054
 	{addr: 0x18441526C, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
 		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
-	{addr: poster24C69.pc, cpuSubcache: ".34", sum: "8883fbed31b71ad8aa91da985b7f07089b2f5c572e0268f4e7a44347f9820dc3",
-		words: posterSnapshot(poster24C69)},
-	{addr: 0x1A8D589FC, cpuSubcache: ".11", always: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+	// codePatches' 0x1A0687AC4
+	{addr: 0x1A0678BDC, cpuSubcache: ".09", padCPU: true, sum: "3d086ff82ea1aca123d2ffba7a39a3b1fc80e502cc87552cc678999a2c44e7ec",
+		words: []uint32{0x52800020}},
+	// codePatches' 0x1843BA9B8
+	{addr: 0x1843F61DC, cpuSubcache: ".01", sum: "2c8870d72f1e0a0cf3d194f6fa218f26f0f9a0ae77a8a335efc7aa752e52c153",
+		words: []uint32{0x52800005}},
+	// codePatches' 0x1843BA9D4
+	{addr: 0x1843F61F8, cpuSubcache: ".01", sum: "147a04645f5a40bf4d5a84eebf022aa160ae1c5b325c7a1ef69493c6a130983a",
+		words: []uint32{0x52800005}},
+	// codePatches' 0x1846BCAD0
+	{addr: 0x1846FC5BC, cpuSubcache: ".01", sum: "13aceca952f6f4e04032aff97fae374cadec753577c92bdbefabfd9faf545c24",
+		words: []uint32{0x52800014}},
+	// codePatches' 0x1846BCAEC
+	{addr: 0x1846FC5D8, cpuSubcache: ".01", sum: "5a7693a0a597a8865b91806a3d6315e532018f70d18673d358bd13284013856f",
+		words: []uint32{0x52800014}},
+	// codePatches' 0x1843BB1F0
+	{addr: 0x1843F6A14, cpuSubcache: ".01", sum: "9aced62970cf0b22c407ffc3d7d3d7cae3dc9a7f33e212cb786b86f782c2fc29",
+		words: []uint32{0x52800028, 0x52800029}},
+	// codePatches' 0x1843BB2DC
+	{addr: 0x1843F6B00, cpuSubcache: ".01", sum: "48b2df7daa105fb300e957e3fc7ad60dd28e690cc64f62c7eac85f95f36a4ab5",
+		words: []uint32{0x52800029}},
+	// codePatches' 0x1843BB2F0
+	{addr: 0x1843F6B14, cpuSubcache: ".01", sum: "c310696d87da492876d669b9837d4c6e29cdea31cd83fae21050e7500549db2c",
+		words: []uint32{0x52800028, 0x52800069}},
+	// codePatches' 0x1843B5CA4
+	{addr: 0x1843F14C8, cpuSubcache: ".01", sum: "df7b8a9d1e3939df8e4d3d042a6c0b55b2066f213c11dff5a87192d24b538a10",
+		words: []uint32{0xD293E5E8, 0xF2AFFFA8}},
+	// codePatches' 0x18446CD48
+	{addr: 0x1844A80FC, cpuSubcache: ".01", sum: "9c0bf977d029fcc97581d7f19e0fcce16ec55d24d4bb4905dacc55224adcb7cd",
+		words: []uint32{0x1A88C120}},
+	// codePatches' 0x184407E84
+	{addr: 0x1844430DC, cpuSubcache: ".01", sum: "c77d194655edf3b9173ac47e74a520696b69bb54a0dc9f54d435d1a3eefa5983",
+		words: []uint32{0x14000014}},
+	// codePatches' 0x222D56470
+	{addr: 0x21F7971A0, cpuSubcache: ".34", sum: "8883fbed31b71ad8aa91da985b7f07089b2f5c572e0268f4e7a44347f9820dc3",
+		words: []uint32{0x1E681920, 0x1E681941, 0x1E604102, 0x52800000, 0x90B29CD0, 0x91062210, 0xD63F0200,
+			0xF0B28530, 0x91153210, 0xD63F0200, 0xAA0003F3, 0xAA1803E0, 0x9421AA5C, 0xAA1303E2,
+			0x90EB5EC1, 0x91074021, 0x9621A588, 0x90B29CD0, 0x91064210, 0xD63F0200, 0x9425A81C,
+			0xAA0003FC, 0xB0B29010, 0x910DB210, 0xD63F0200, 0x94257E67, 0x14000077}},
+	// codePatches' 0x1A88B49DC
+	{addr: 0x1A8D589FC, phone: true, alsoPad: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
 		words: []uint32{0x52800002}},
+	// codePatches' 0x1B409055C
 	{addr: 0x1B48A8718, cpuSubcache: ".13", sum: "b865a869145b38bce273490037e4eccc06f62811df827899fccdcd55ea4fe5be",
-		words: []uint32{branch(0x1B48A8718, 0x1B4904548)}},
-	// adrp/add x8, UTTypePNG (0x1E0BB8990)
-	{addr: 0x1C74D4620, cpuSubcache: ".17", always: true, sum: "be069f3183bbf4d665da31c84a473ed11642d1b8e00df7c355d520f0f4a89ec0",
+		words: []uint32{0x14016F8C}},
+	// codePatches' 0x1C60B3DC0
+	{addr: 0x1C74D4620, cpuSubcache: ".17", padCPU: true, always: true, sum: "be069f3183bbf4d665da31c84a473ed11642d1b8e00df7c355d520f0f4a89ec0",
 		words: []uint32{0x900CB728, 0x91264108}},
+	// codePatches' 0x1B41A920C
+	{addr: 0x1B4A0F5DC, cpuSubcache: ".13", padCPU: true, always: true, sum: "f061b6b4e0276d4c61502824fad9f9ef46f755d531d0260f4c0a50c195e80914",
+		words: []uint32{0xB0160D48, 0x91264108}},
+	// codePatches' 0x1B41B2820
+	{addr: 0x1B49DAA10, cpuSubcache: ".13", padCPU: true, always: true, sum: "97b0163244843764a3fe28db53322a6c6ff7d76b53364da9c25910a8a556f7cb",
+		words: []uint32{0x91170108}},
+	// codePatches' 0x1B41B2640
+	{addr: 0x1B49DA830, cpuSubcache: ".13", padCPU: true, always: true, sum: "97b0163244843764a3fe28db53322a6c6ff7d76b53364da9c25910a8a556f7cb",
+		words: []uint32{0x91170108}},
+	// codePatches' 0x19692D6E4
+	{addr: 0x196C66A10, phone: true, sum: "eaced27e24bcd1d78a7a75834650c7046bfad122d9a2194fb26bdd0530611df6",
+		words: []uint32{0x52800000, 0xD65F03C0}},
+	// codePatches' 0x2460E7C48
+	{addr: 0x24B156C48, cpuSubcache: ".46", always: true, sum: "9b8402508b5fcaa482a2300aacc7bbe77762bd698de8c86b7de0ea0d67b7511c",
+		words: []uint32{0x34000068}},
+	// codePatches' 0x204EF2CE0
+	{addr: 0x206BEBD1C, cpuSubcache: ".28", cpuApp: true, sum: "c693e1a59039b59acf290d351674b8d49d6a2a0bd8383f90ef41b2c1e19295e6",
+		words: []uint32{0x14000006}},
+	// codePatches' 0x204EB8A9C
+	{addr: 0x206BB1A00, cpuSubcache: ".28", cpuApp: true, sum: "bfd48b2d90dbd0fff1319023f28f13d5894acd3a0bf8c6a262985dae41822395",
+		words: []uint32{0x14000198}},
+	// codePatches' 0x2051E8F9C
+	{addr: 0x206F3AE0C, cpuSubcache: ".28", cpuApp: true, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+		words: []uint32{0x14000FEF}},
+	// codePatches' 0x2051E9018
+	{addr: 0x206F3AE88, cpuSubcache: ".28", cpuApp: true, sum: "c4c9aadc4c7d5b740f83cc724e7cc5b9d4c88695a29dd5d173c41e5a2f9aa4f2",
+		words: []uint32{0xB40001D5, 0xAA1303F4, 0xD63F02A0, 0x1400000B}},
+	// codePatches' 0x18BFF7CAC
+	{addr: 0x18C1B6FCC, phone: true, sum: "149d00acb1a8ab810e3dc36ee798d2d806179a6107fb48c3524cada2f352decd",
+		words: []uint32{0x14000015}},
+	// codePatches' 0x18C07A738
+	{addr: 0x18C239C1C, phone: true, sum: "081d2d7226185a2c2cae462a82d5197c19ab6977f7db695a0c81d46897c05a09",
+		words: []uint32{0x1400000F}},
+	// codePatches' 0x227045778
+	{addr: 0x22A90DF84, phone: true, sum: "5eef7b09c028b30de384a3e8b91216229ae998a87b9116591b8285e0f5293578",
+		words: []uint32{0xA925ABA8, 0xA928DBA9, 0x901EC08B, 0xF941D16C, 0xF942116D, 0xF940018C, 0xF94001AD,
+			0xA926B7AC}},
+	// codePatches' 0x2270457B8
+	{addr: 0x22A90DFC4, phone: true, sum: "ed3f16931e092220a640e80d7dc24593b8f6909ff3a6f4bbf5888883d0b88ba8",
+		words: []uint32{0xB5000099, 0x975C5342, 0xAA1F03F7, 0x14000031}},
+	// codePatches' 0x1C5B15168
+	{addr: 0x1C6F09A0C, phone: true, sum: "94337162369c22e5ce3d7686da1c9477b152c53eb644b1eb88fc2154ce94f4ca",
+		words: []uint32{0xB00D4888, 0xF9449900}},
+	// codePatches' 0x1C2059ED8
+	{addr: 0x1C30CAED8, phone: true, sum: "48818fb25cc9fcef49e6bf2d56cd4d29c63abe8ee5195cec8b30e30b8eb7bf88",
+		words: []uint32{0xAA1303E0, 0x9740AC49, 0xB014E268, 0x913AC108, 0xEB08001F, 0x54000261, 0xAA1303E0,
+			0xB019A901, 0x91334021, 0x953CD641, 0x97405F2C, 0xAA0003F4, 0xB40001D4, 0x901200E2,
+			0x91134042, 0x973CE21F, 0xB40000A0, 0xAA1403E0, 0xD012B7E2, 0x910FC042, 0x973CE21A,
+			0xF100001F, 0x1A9F07F5, 0x14000004}},
+	// codePatches' 0x1B0929CE8
+	{addr: 0x1B10FC064, phone: true, sum: "0c5825e6a2d28ff5a0950f788d54e955d6352bf5541c68fdc7a337a6100639c0",
+		words: []uint32{0xD503201F}},
+	// codePatches' 0x229366CC8
+	{addr: 0x22C8C2EC8, phone: true, sum: "85a7450e5e12bf331b5d0a91471dfa4c3c23e92b2a82319a8bf87a280d03b13f",
+		words: []uint32{0x94E2806A, 0x94E1E4E9, 0xF9000A80, 0x52800000, 0xD503201F, 0xD503201F}},
+	// codePatches' 0x229366B18
+	{addr: 0x22C8C2D18, phone: true, sum: "91022e14e8c56f352a3a5ba7648def667b8febcce5b0d53e3f737029dabafc4e",
+		words: []uint32{0x910103E0}},
+	// codePatches' 0x229366B38
+	{addr: 0x22C8C2D38, phone: true, sum: "9d71f71e13f499c511dd2f988c5225693e44f5a94907e9ec3513759260b2c4ed",
+		words: []uint32{0x94E28186, 0x910103E0}},
+	// codePatches' 0x229366B5C
+	{addr: 0x22C8C2D5C, phone: true, sum: "ee48570c3149092145fa1d06abde9b235454f40d83b94345154aaf1588d57eb6",
+		words: []uint32{0x94E2817D}},
+	// codePatches' 0x22C7A5298
+	{addr: 0x230435F28, phone: true, sum: "5a376905b758f6550042c329a2377c53b247fdc62698ea494096e2a706df4359",
+		words: []uint32{0x1400001F}},
+	// codePatches' 0x226A19290
+	{addr: 0x22A1DE2CC, phone: true, sum: "5558414b37d3dc29eb15aab73b8412337faf0fc38eaf8d654e7e14e0c7dc7a2a",
+		words: []uint32{0xF9405800, 0x957BB8DC, 0x340002A0, 0xAA1303E0, 0x957A3FB9, 0xB5000240, 0xAA1303E0,
+			0x52800802, 0x957A3FB9, 0x340001C0}},
+	// codePatches' 0x1A5F10D10
+	{addr: 0x1A633E240, phone: true, sum: "c88d15ecb8a625f5ccea3962513deed1d2392fbfe09e69c03a2d215659d2a902",
+		words: []uint32{0x97FE4B21}},
 }
 
 var le = binary.LittleEndian
@@ -1010,11 +1125,6 @@ var patchesByCache = map[string][]codePatch{
 	// Apple TV and HomeView use the GPU. Only generic cache preparation applies.
 	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
 	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
-	phone24C69UUID:                     codePatches24C69,
-	// iPadOS 27.3 (24C69, iPad14,1): the phone's code at the phone's addresses, as with
-	// 27.2.1 (its PosterBoard and libobjc stubs differ, but the CPU-only patches are the
-	// phone's alone, cpuOverlayPatches).
-	pad24C69UUID:                       codePatches24C69,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
 	macCacheUUID:                       macCodePatches,
 }
@@ -1047,11 +1157,11 @@ func selectCodePatches(dir string) {
 		return
 	}
 	id := fmt.Sprintf("%x", uuid)
-	if id == phoneCacheUUID {
-		activePatches = codePatches
-	} else if id == padCacheUUID {
-		for _, p := range codePatches {
-			if p.phone && p.alsoPad {
+	if k, ok := knownCaches[id]; ok {
+		activePatches = nil
+		for _, p := range *k.patches {
+			// An iPad's cache: the patches not for the phone alone, and those verified on both.
+			if !k.pad || !p.phone || p.alsoPad {
 				activePatches = append(activePatches, p)
 			}
 		}
@@ -1191,22 +1301,40 @@ func saveRestoreFiles(dir string) error {
 // snapshots depend on the window server, app rendering on whether the process
 // itself has Metal. Those can differ on the same boot.
 const (
-	phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c" // iOS 27.2.1 (24B156)
-	phone24C69UUID = "99834770a62c3b378aa4e418cdd0ed4b" // iOS 27.3 (24C69)
-	pad24C69UUID   = "24394ae7cf6a324aabc8def65e144a4b" // iPadOS 27.3 (24C69)
-	padCacheUUID   = "a9b5c49dec3a39079f126fb734da05a1"
+	phoneCacheUUID  = "2031cc2ca338374fac86d04d7e4b2b5c" // iOS 27.2.1 (24B156)
+	padCacheUUID    = "a9b5c49dec3a39079f126fb734da05a1" // iPadOS 27.2.1 (24B156)
+	phone24C69UUID  = "99834770a62c3b378aa4e418cdd0ed4b" // iOS 27.3 (24C69)
+	pad24C69UUID    = "24394ae7cf6a324aabc8def65e144a4b" // iPadOS 27.3 (24C69)
+	phone24C101UUID = "00bb624729363b1ca0fabf6603316ee8" // iOS 27.3.1 (24C101)
+	pad24C101UUID   = "33d938c43aa73ad0b000522523a48385" // iPadOS 27.3.1 (24C101)
 )
+
+// The iPhone's and iPad's caches the code patches were made for: the list for the build, and
+// whether it is the iPad's, which takes the patches not for the phone alone, those verified
+// on both (alsoPad), and of the CPU-only ones those with padCPU.
+var knownCaches = map[string]struct {
+	patches *[]codePatch // the variable, which tests replace
+	pad     bool
+}{
+	phoneCacheUUID:  {&codePatches, false},
+	padCacheUUID:    {&codePatches, true},
+	phone24C69UUID:  {&codePatches27_3, false},
+	pad24C69UUID:    {&codePatches27_3, true},
+	phone24C101UUID: {&codePatches27_3, false},
+	pad24C101UUID:   {&codePatches27_3, true},
+}
 
 // cpuOverlayPatches are the patches whose cpuSubcache words make the CPU overlays of the
 // cache with this UUID, or nil.
 func cpuOverlayPatches(uuid string) []codePatch {
-	switch uuid {
-	case phoneCacheUUID, padCacheUUID:
-		return codePatches
-	case phone24C69UUID:
-		return codePatches24C69
+	if k, ok := knownCaches[uuid]; ok {
+		return *k.patches
 	}
 	return nil
+}
+
+func isPadCache(uuid string) bool {
+	return knownCaches[uuid].pad
 }
 
 const cpuFile = "idroid-cpu"
@@ -1234,7 +1362,7 @@ func saveCPUOverlay(dir string) error {
 	if err != nil || cpuOverlayPatches(id) == nil {
 		return nil
 	}
-	if id != padCacheUUID {
+	if !isPadCache(id) {
 		return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile),
 			saveCPUFile(main, dir, id, alwaysFile))
 	}
@@ -1257,7 +1385,7 @@ func saveCPUFile(main, dir, id, name string) error {
 	var out strings.Builder
 	fmt.Fprintf(&out, "uuid %s\n", id)
 	for _, p := range cpuOverlayPatches(id) {
-		if p.cpuSubcache == "" || (id == padCacheUUID && !p.padCPU) || overlayFile(p) != name {
+		if p.cpuSubcache == "" || (isPadCache(id) && !p.padCPU) || overlayFile(p) != name {
 			continue
 		}
 		if err := checkCPUCode(main+p.cpuSubcache, p); err != nil {

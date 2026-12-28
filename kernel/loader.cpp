@@ -455,7 +455,8 @@ void make_dynamic_region(const char* guest_dir) {
 // another cache: left alone.
 void restore_metal_compositor() {
   struct Word { uint64_t addr; uint32_t patched, original; };
-  // One list per known cache: iOS 27.2.1 (24B156), then iOS 27.3 (24C69).
+  // One list per known cache: iOS 27.2.1 (24B156), then iOS 27.3 and 27.3.1 (24C69, 24C101: the
+  // same words at the same addresses), the iPad's of each build alike.
   static const Word kWords[][3] = {
       {
           {0x184301BB4, 0x140DBE09, 0xD503237F},  // AccelServer::renderer: b sw_renderer / pacibsp
@@ -569,8 +570,9 @@ void set_counter_rate() {
   const double rate = static_cast<double>(commpage::frequency());
   if (rate == kPhoneRate) return;
   struct Literals { uint64_t seconds_per_tick[12], ticks_per_second[10]; };
-  // One list per known cache, library for library: iOS 27.2.1 (24B156), iOS 27.3 (24C69), then
-  // iPadOS 27.2.1 and 27.3, whose later libraries are elsewhere.
+  // One list per known cache, library for library: iOS 27.2.1 (24B156), iOS 27.3 (24C69, and
+  // 27.3.1, 24C101, which has the same literals at the same addresses), then iPadOS 27.2.1 and
+  // 27.3 (and 27.3.1), whose later libraries are elsewhere.
   static const Literals kCaches[] = {
       {{
            0x19F1C62F0,  // AudioToolboxCore
