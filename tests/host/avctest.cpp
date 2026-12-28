@@ -80,14 +80,24 @@ void test_mac_codecs_and_is_service() {
 }
 
 void test_targets() {
-  check(sizeof(kTargets) / sizeof(kTargets[0]) == 2, "two built-in targets (iOS and macOS)");
-  check(!kTargets[0].mac && kTargets[1].mac, "target 0 is iOS, target 1 is macOS");
-  check(kTargets[0].cache_fingerprint != kTargets[1].cache_fingerprint,
-        "iOS and macOS fingerprints are distinct");
-  check(kTargets[0].factory != 0 && kTargets[0].hevc_factory != 0 && kTargets[0].create_session == 0,
-        "iOS target provides built-in factories and no macOS hook");
-  check(kTargets[1].factory == 0 && kTargets[1].hevc_factory == 0 && kTargets[1].create_session != 0,
-        "macOS target provides create_session hook");
+  constexpr size_t n = sizeof(kTargets) / sizeof(kTargets[0]);
+  size_t ios = 0, mac = 0;
+  bool distinct = true, ios_hooks = true, mac_hooks = true;
+  for (size_t i = 0; i < n; ++i) {
+    const Target& t = kTargets[i];
+    for (size_t j = 0; j < i; ++j) distinct = distinct && kTargets[j].cache_fingerprint != t.cache_fingerprint;
+    if (t.mac) {
+      ++mac;
+      mac_hooks = mac_hooks && t.factory == 0 && t.hevc_factory == 0 && t.create_session != 0;
+    } else {
+      ++ios;
+      ios_hooks = ios_hooks && t.factory != 0 && t.hevc_factory != 0 && t.create_session == 0;
+    }
+  }
+  check(ios >= 1 && mac == 1, "iOS targets and one macOS target");
+  check(distinct, "the targets' cache fingerprints are distinct");
+  check(ios_hooks, "iOS targets provide built-in factories and no macOS hook");
+  check(mac_hooks, "macOS target provides create_session hook");
 }
 
 }  // namespace

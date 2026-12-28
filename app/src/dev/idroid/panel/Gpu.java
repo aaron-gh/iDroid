@@ -891,10 +891,20 @@ final class Gpu {
      * selected ceiling bounded by the screen, including equality; Auto remains 0.
      */
     static int limitedRate(Context c) {
-        int limit = limit(c);
+        int limit = RefreshMode.current(c).hz;
         if (limit <= 0) return 0;
         float rate = Math.min(limit, allowedRate(c, false));
         return rate >= 10 ? Math.round(rate) : 0;
+    }
+
+    /**
+     * limitedRate for a boot: at most 60 Hz in screen reader performance mode, where the screen
+     * allows more (limit, as options() has it for the GPU).
+     */
+    static int bootLimitedRate(Context c) {
+        int rate = limitedRate(c);
+        if (!ScreenReader.performance(c) || (rate > 0 && rate <= 60)) return rate;
+        return allowedRate(c, false) > 60 ? 60 : rate;
     }
 
     /**

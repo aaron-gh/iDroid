@@ -333,7 +333,7 @@ final class Kernel {
         if (cpuDisplay) {
             // Drawn on the CPU there are no GPU options, --refresh included: at most ikernel's
             // default 60, whatever the screen allows, or Settings' refresh rate where lower.
-            int limited = Gpu.limitedRate(c);
+            int limited = Gpu.bootLimitedRate(c);
             if (limited > 0) {
                 cmd.add("--refresh");
                 cmd.add(String.valueOf(limited));
