@@ -1,5 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <item type="id" name="tag_group_shapes" />
     <!-- Custom accessibility actions (QuickButton). -->
     <item type="id" name="access_move_left" />
     <item type="id" name="access_move_right" />

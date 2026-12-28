@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package dev.idroid.panel;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.CRC32;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 public final class IpaPayloadTest {
     static void check(boolean ok) { if (!ok) throw new AssertionError(); }
@@ -212,12 +222,217 @@ public final class IpaPayloadTest {
             write(new File(dir, "Reader"), "Mach-O");
             check(IpaPayload.BAD_INFO.equals(IpaPayload.check(badOffset)));
 
+            // Valid UTF-16BE bplist00 Info.plist passes check().
+            File utf16Ok = new File(home, "utf16-ok");
+            dir = app(utf16Ok, "Reader.app");
+            write(new File(dir, "Info.plist"), binaryUtf16("com.example.reader", "Reader"));
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.check(utf16Ok) == null);
+
+            // UTF-16BE string length 0x4000_0000_0000_0001 overflows length * 2 to +2 if unchecked.
+            File utf16Overflow = new File(home, "utf16-overflow");
+            dir = app(utf16Overflow, "Reader.app");
+            write(new File(dir, "Info.plist"), binaryUtf16Overflow());
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.BAD_INFO.equals(IpaPayload.check(utf16Overflow)));
+
+            // Dictionary key/value refs spilling past the offset table start (into offsets <= trailer).
+            File dictSpill = new File(home, "dict-spill");
+            dir = app(dictSpill, "Reader.app");
+            write(new File(dir, "Info.plist"), binaryDictSpill());
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.BAD_INFO.equals(IpaPayload.check(dictSpill)));
+
+            // CFBundleExecutable containing NUL must be rejected as NO_NAMES.
+            File nulExe = new File(home, "nul-exe");
+            dir = app(nulExe, "Reader.app");
+            write(new File(dir, "Info.plist"), binary("com.example.reader", "Read\0er"));
+            write(new File(dir, "Reader"), "Mach-O");
+            check(IpaPayload.NO_NAMES.equals(IpaPayload.check(nulExe)));
+
             // No Payload/ at all is the caller's own failure, not this check's.
             File bare = new File(home, "bare");
             check(bare.mkdirs());
             check(IpaPayload.ONE_APP.equals(IpaPayload.check(bare)));
 
-            System.out.println("IpaPayloadTest passed: XML and binary Info.plist, truncation, missing app and executable");
+            // Central-directory UNIX S_IFLNK discovery and ZIP64/error fallback.
+            File symlinkZip = new File(home, "symlinks.ipa");
+            write(symlinkZip, zipWithEntries(new Object[][]{
+                    {"Payload/Reader.app/Reader", 3, 0100755, "Mach-O"},
+                    {"Payload/Reader.app/Frameworks/", 3, 0040755, ""},
+                    {"Payload/Reader.app/dos-mode", 0, 0120777, "ignored"},
+                    {"Payload/Reader.app/Frameworks/Bar.framework/Bar", 3, 0120777, "Versions/Current/Bar"},
+                    {"./Payload/Reader.app/Frameworks/Bar.framework/Versions/Current", 3, 0120777, "A"},
+            }, false));
+            IpaPayload.Symlinks symlinks = IpaPayload.readSymlinks(symlinkZip);
+            Set<String> symlinkNames = symlinks.names();
+            check(symlinkNames.size() == 2);
+            check(symlinkNames.contains("Payload/Reader.app/Frameworks/Bar.framework/Bar"));
+            check(symlinkNames.contains("./Payload/Reader.app/Frameworks/Bar.framework/Versions/Current"));
+            check(!symlinkNames.contains("Payload/Reader.app/dos-mode"));
+            check(!symlinks.nextIsSymlink("Payload/Reader.app/dos-mode"));
+            check(symlinks.nextIsSymlink("Payload/Reader.app/Frameworks/Bar.framework/Bar"));
+            check(symlinks.nextIsSymlink("./Payload/Reader.app/Frameworks/Bar.framework/Versions/Current"));
+
+            // Mixed-type duplicate ZIP names track each occurrence in stream order.
+            File dupZip = new File(home, "mixed-dups.ipa");
+            write(dupZip, zipWithEntries(new Object[][]{
+                    {"Payload/Reader.app/item", 3, 0120777, "Target"},
+                    {"Payload/Reader.app/item", 3, 0100644, "regular-bytes"},
+                    {"Payload/Reader.app/item2", 3, 0100644, "regular-first"},
+                    {"Payload/Reader.app/item2", 3, 0120777, "Target"},
+            }, false));
+            IpaPayload.Symlinks dupLinks = IpaPayload.readSymlinks(dupZip);
+            check(dupLinks.nextIsSymlink("Payload/Reader.app/item"));
+            check(!dupLinks.nextIsSymlink("Payload/Reader.app/item"));
+            check(!dupLinks.nextIsSymlink("Payload/Reader.app/item2"));
+            check(dupLinks.nextIsSymlink("Payload/Reader.app/item2"));
+
+            File zip64 = new File(home, "zip64.ipa");
+            write(zip64, zipWithEntries(new Object[][]{
+                    {"Payload/Reader.app/Link", 3, 0120777, "Target"},
+            }, true));
+            IpaPayload.Symlinks z64Links = IpaPayload.readSymlinks(zip64);
+            check(z64Links.names().size() == 1 && z64Links.nextIsSymlink("Payload/Reader.app/Link"));
+
+            File brokenZip = new File(home, "broken.ipa");
+            write(brokenZip, "not a zip");
+            check(IpaPayload.readSymlinks(brokenZip).isEmpty());
+            check(IpaPayload.readSymlinks(new File(home, "does-not-exist.ipa")).isEmpty());
+
+            // Symlink target containment within the owning .app bundle (not sibling Payload/ paths).
+            File payloadRoot = new File(home, "links/Payload");
+            File fwLink = new File(payloadRoot, "Reader.app/Frameworks/Bar.framework/Bar");
+            File curLink = new File(payloadRoot, "Reader.app/Frameworks/Bar.framework/Versions/Current");
+            File extLink = new File(payloadRoot, "Reader.app/PlugIns/Ext.appex/Frameworks");
+            File appChildLink = new File(payloadRoot, "Reader.app/Link");
+            File subLink = new File(payloadRoot, "Reader.app/Sub/Link");
+            check(IpaPayload.symlinkTargetSafe(payloadRoot, fwLink, "Versions/Current/Bar"));
+            check(IpaPayload.symlinkTargetSafe(payloadRoot, curLink, "A"));
+            check(IpaPayload.symlinkTargetSafe(payloadRoot, extLink, "../../Frameworks"));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, fwLink, null));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, fwLink, ""));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, fwLink, "a\0b"));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, fwLink, "/etc/passwd"));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, fwLink, "../../../../outside"));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, appChildLink, "../Other.app/X"));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, appChildLink, "../readme.txt"));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, appChildLink, "."));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, subLink, ".."));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, appChildLink, ".."));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, new File(payloadRoot, "top"), "."));
+            check(!IpaPayload.symlinkTargetSafe(payloadRoot, new File(home, "outside/Link"), "Target"));
+
+            // Extraction + container relocation: relative framework symlinks survive moving the .app.
+            File relocZip = new File(home, "reloc.ipa");
+            byte[] relocBytes = zipWithEntries(new Object[][]{
+                    {"Payload/Reader.app/Frameworks/Bar.framework/Versions/A/Bar", 3, 0100755, "framework-bin"},
+                    {"Payload/Reader.app/Frameworks/Bar.framework/Versions/Current", 3, 0120777, "A"},
+                    {"Payload/Reader.app/Frameworks/Bar.framework/Bar", 3, 0120777, "Versions/Current/Bar"},
+                    {"Payload/Reader.app/SiblingEscape", 3, 0120777, "../Other.app/Secret"},
+            }, false);
+            write(relocZip, relocBytes);
+            File staging = new File(home, "reloc-staging");
+            File relocPayload = new File(staging, "Payload");
+            check(relocPayload.mkdirs());
+            IpaPayload.Symlinks relocLinks = IpaPayload.readSymlinks(relocZip);
+            Map<File, String> pending = new LinkedHashMap<>();
+            try (ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(relocBytes))) {
+                for (ZipEntry ze; (ze = zin.getNextEntry()) != null; ) {
+                    boolean sym = relocLinks.nextIsSymlink(ze.getName());
+                    File dst = new File(staging, ze.getName());
+                    if (sym) {
+                        ByteArrayOutputStream tb = new ByteArrayOutputStream();
+                        byte[] b = new byte[256];
+                        for (int n; (n = zin.read(b)) > 0; ) tb.write(b, 0, n);
+                        String target = new String(tb.toByteArray(), StandardCharsets.UTF_8);
+                        if (IpaPayload.symlinkTargetSafe(relocPayload, dst, target)) pending.put(dst, target);
+                    } else if (!ze.isDirectory()) {
+                        ByteArrayOutputStream fb = new ByteArrayOutputStream();
+                        byte[] b = new byte[256];
+                        for (int n; (n = zin.read(b)) > 0; ) fb.write(b, 0, n);
+                        write(dst, fb.toByteArray());
+                    }
+                }
+            }
+            for (Map.Entry<File, String> pe : pending.entrySet()) {
+                Path lp = pe.getKey().toPath();
+                Files.createDirectories(lp.getParent());
+                Files.createSymbolicLink(lp, lp.getFileSystem().getPath(pe.getValue()));
+            }
+            check(!Files.exists(new File(relocPayload, "Reader.app/SiblingEscape").toPath(),
+                    LinkOption.NOFOLLOW_LINKS));
+            File container = new File(home, "container");
+            check(container.mkdirs());
+            File movedApp = new File(container, "Reader.app");
+            Files.move(new File(relocPayload, "Reader.app").toPath(), movedApp.toPath());
+            byte[] resolved = Files.readAllBytes(new File(movedApp, "Frameworks/Bar.framework/Bar").toPath());
+            check("framework-bin".equals(new String(resolved, StandardCharsets.UTF_8)));
+
+            // check() must not follow symlinks for Payload/, the .app bundle, Info.plist, or the executable.
+            File external = new File(home, "external");
+            File externalApp = new File(external, "Reader.app");
+            check(externalApp.mkdirs());
+            File externalPlist = new File(externalApp, "Info.plist");
+            File externalExe = new File(externalApp, "Reader");
+            write(externalPlist, xml("com.example.reader", "Reader"));
+            write(externalExe, "Mach-O");
+
+            File symPayload = new File(home, "sym-payload");
+            check(symPayload.mkdirs());
+            Files.createSymbolicLink(new File(symPayload, "Payload").toPath(), external.toPath());
+            check(IpaPayload.ONE_APP.equals(IpaPayload.check(symPayload)));
+
+            File symApp = new File(home, "sym-app");
+            check(new File(symApp, "Payload").mkdirs());
+            Files.createSymbolicLink(new File(symApp, "Payload/Reader.app").toPath(), externalApp.toPath());
+            check(IpaPayload.ONE_APP.equals(IpaPayload.check(symApp)));
+
+            File symPlist = new File(home, "sym-plist");
+            File symPlistApp = app(symPlist, "Reader.app");
+            Files.createSymbolicLink(new File(symPlistApp, "Info.plist").toPath(), externalPlist.toPath());
+            write(new File(symPlistApp, "Reader"), "Mach-O");
+            check(IpaPayload.BAD_INFO.equals(IpaPayload.check(symPlist)));
+
+            File symExe = new File(home, "sym-exe");
+            File symExeApp = app(symExe, "Reader.app");
+            write(new File(symExeApp, "Info.plist"), xml("com.example.reader", "Reader"));
+            Files.createSymbolicLink(new File(symExeApp, "Reader").toPath(), externalExe.toPath());
+            check(IpaPayload.NO_EXECUTABLE.equals(IpaPayload.check(symExe)));
+
+            check(IpaPayload.check(null).equals(IpaPayload.ONE_APP));
+            check(IpaPayload.readBounded(externalPlist.toPath(), 16) == null);
+            check(IpaPayload.readBounded(externalExe.toPath(), 6).length == 6);
+            check(IpaPayload.readBounded(new File(symExeApp, "Reader").toPath(), 1024) == null);
+
+            // Standard predefined XML entities still decode; an entity expansion bomb is refused or ignored.
+            File ampAppStaging = new File(home, "amp-xml");
+            File ampApp = app(ampAppStaging, "Reader.app");
+            write(new File(ampApp, "Info.plist"), xml("com.example.a&amp;b", "Reader"));
+            write(new File(ampApp, "Reader"), "Mach-O");
+            check(IpaPayload.check(ampAppStaging) == null);
+
+            File bombStaging = new File(home, "bomb-xml");
+            File bombApp = app(bombStaging, "Reader.app");
+            write(new File(bombApp, "Info.plist"),
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    + "<!DOCTYPE plist [\n"
+                    + "<!ENTITY a \"aaaaaaaaaa\">\n"
+                    + "<!ENTITY b \"&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;\">\n"
+                    + "<!ENTITY c \"&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;\">\n"
+                    + "<!ENTITY d \"&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;\">\n"
+                    + "<!ENTITY e \"&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;\">\n"
+                    + "<!ENTITY f \"&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;\">\n"
+                    + "]>\n"
+                    + "<plist version=\"1.0\"><dict>"
+                    + "<key>CFBundleIdentifier</key><string>&f;</string>"
+                    + "<key>CFBundleExecutable</key><string>Reader</string>"
+                    + "</dict></plist>\n");
+            write(new File(bombApp, "Reader"), "Mach-O");
+            String bombResult = IpaPayload.check(bombStaging);
+            check(IpaPayload.BAD_INFO.equals(bombResult) || IpaPayload.NO_NAMES.equals(bombResult));
+
+            System.out.println("IpaPayloadTest passed: XML and binary Info.plist, truncation, missing app and executable, symlinks");
         } finally {
             delete(home);
         }
@@ -227,5 +442,192 @@ public final class IpaPayloadTest {
         File[] children = f.listFiles();
         if (children != null) for (File child : children) delete(child);
         f.delete();
+    }
+
+    /** Builds a stored ZIP (or ZIP64 EOCD) central directory with configurable creator OS and mode. */
+    static byte[] zipWithEntries(Object[][] entries, boolean zip64) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream cd = new ByteArrayOutputStream();
+        for (Object[] spec : entries) {
+            String name = (String) spec[0];
+            int os = (Integer) spec[1];
+            int mode = (Integer) spec[2];
+            byte[] data = ((String) spec[3]).getBytes(StandardCharsets.UTF_8);
+            byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+            CRC32 crc = new CRC32();
+            crc.update(data);
+            long crcVal = crc.getValue();
+            int localOffset = out.size();
+
+            // Local file header (30 bytes) + name + data
+            put32(out, 0x04034b50L);
+            put16(out, 20);
+            put16(out, 0x0800);
+            put16(out, 0);
+            put16(out, 0);
+            put16(out, 0);
+            put32(out, crcVal);
+            put32(out, data.length);
+            put32(out, data.length);
+            put16(out, nameBytes.length);
+            put16(out, 0);
+            out.write(nameBytes);
+            out.write(data);
+
+            // Central directory header (46 bytes) + name
+            put32(cd, 0x02014b50L);
+            put16(cd, (os << 8) | 20);
+            put16(cd, 20);
+            put16(cd, 0x0800);
+            put16(cd, 0);
+            put16(cd, 0);
+            put16(cd, 0);
+            put32(cd, crcVal);
+            put32(cd, data.length);
+            put32(cd, data.length);
+            put16(cd, nameBytes.length);
+            put16(cd, 0);
+            put16(cd, 0);
+            put16(cd, 0);
+            put16(cd, 0);
+            put32(cd, ((long) mode) << 16);
+            put32(cd, localOffset);
+            cd.write(nameBytes);
+        }
+
+        int cdOffset = out.size();
+        byte[] cdBytes = cd.toByteArray();
+        out.write(cdBytes);
+
+        if (zip64) {
+            int z64Offset = out.size();
+            put32(out, 0x06064b50L);
+            put64(out, 44);
+            put16(out, 45);
+            put16(out, 45);
+            put32(out, 0);
+            put32(out, 0);
+            put64(out, entries.length);
+            put64(out, entries.length);
+            put64(out, cdBytes.length);
+            put64(out, cdOffset);
+
+            put32(out, 0x07064b50L);
+            put32(out, 0);
+            put64(out, z64Offset);
+            put32(out, 1);
+        }
+
+        put32(out, 0x06054b50L);
+        put16(out, 0);
+        put16(out, 0);
+        put16(out, zip64 ? 0xffff : entries.length);
+        put16(out, zip64 ? 0xffff : entries.length);
+        put32(out, zip64 ? 0xffffffffL : cdBytes.length);
+        put32(out, zip64 ? 0xffffffffL : cdOffset);
+        put16(out, 0);
+        return out.toByteArray();
+    }
+
+    private static void put16(ByteArrayOutputStream out, int v) {
+        out.write(v & 0xff);
+        out.write((v >>> 8) & 0xff);
+    }
+
+    private static void put32(ByteArrayOutputStream out, long v) {
+        for (int i = 0; i < 4; i++) out.write((int) ((v >>> (i * 8)) & 0xff));
+    }
+
+    private static byte[] binaryUtf16(String bundle, String exe) {
+        ByteArrayOutputStream objects = new ByteArrayOutputStream();
+        java.util.List<Integer> offsets = new java.util.ArrayList<>();
+        offsets.add(objects.size());
+        objects.write(0xd2);  // 2 entries: keys (1, 2), values (3, 4)
+        objects.write(1); objects.write(2); objects.write(3); objects.write(4);
+        offsets.add(objects.size());
+        ascii(objects, "CFBundleIdentifier");
+        offsets.add(objects.size());
+        ascii(objects, "CFBundleExecutable");
+        offsets.add(objects.size());
+        utf16(objects, bundle);
+        offsets.add(objects.size());
+        utf16(objects, exe);
+        byte[] body = objects.toByteArray();
+        int table = 8 + body.length;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{'b', 'p', 'l', 'i', 's', 't', '0', '0'}, 0, 8);
+        out.write(body, 0, body.length);
+        for (int off : offsets) out.write(off + 8);
+        for (int i = 0; i < 6; i++) out.write(0);
+        out.write(1); out.write(1);
+        put64be(out, offsets.size());
+        put64be(out, 0);
+        put64be(out, table);
+        return out.toByteArray();
+    }
+
+    private static byte[] binaryUtf16Overflow() {
+        ByteArrayOutputStream objs = new ByteArrayOutputStream();
+        java.util.List<Integer> offsets = new java.util.ArrayList<>();
+        offsets.add(objs.size());
+        objs.write(0xd1); objs.write(1); objs.write(2);
+        offsets.add(objs.size());
+        ascii(objs, "CFBundleIdentifier");
+        offsets.add(objs.size());
+        objs.write(0x6f);
+        objs.write(0x13);  // 8-byte int count
+        put64be(objs, 0x4000000000000001L);
+        objs.write(0x00); objs.write('x');
+        byte[] body = objs.toByteArray();
+        int table = 8 + body.length;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{'b', 'p', 'l', 'i', 's', 't', '0', '0'}, 0, 8);
+        out.write(body, 0, body.length);
+        for (int off : offsets) out.write(off + 8);
+        for (int i = 0; i < 6; i++) out.write(0);
+        out.write(1); out.write(1);
+        put64be(out, offsets.size());
+        put64be(out, 0);
+        put64be(out, table);
+        return out.toByteArray();
+    }
+
+    private static byte[] binaryDictSpill() {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        out.write(new byte[]{'b', 'p', 'l', 'i', 's', 't', '0', '0'}, 0, 8);
+        // Object 0 at offset 8: dict with 2 entries (needs 4 ref bytes -> offsets 9..12),
+        // but table starts at offset 10 so refs spill into the offset table before trailer.
+        out.write(0xd2);
+        out.write(0);
+        int table = out.size();  // 10
+        out.write(8);            // offset[0] = 8
+        out.write(0);            // pad
+        out.write(0);
+        for (int i = 0; i < 6; i++) out.write(0);
+        out.write(1); out.write(1);
+        put64be(out, 1);
+        put64be(out, 0);
+        put64be(out, table);
+        return out.toByteArray();
+    }
+
+    private static void utf16(ByteArrayOutputStream out, String s) {
+        byte[] data = s.getBytes(StandardCharsets.UTF_16BE);
+        if (s.length() < 15) {
+            out.write(0x60 | s.length());
+        } else {
+            out.write(0x6f);
+            out.write(0x10);
+            out.write(s.length());
+        }
+        out.write(data, 0, data.length);
+    }
+
+    private static void put64be(ByteArrayOutputStream out, long v) {
+        for (int i = 56; i >= 0; i -= 8) out.write((int) ((v >>> i) & 0xff));
+    }
+
+    private static void put64(ByteArrayOutputStream out, long v) {
+        for (int i = 0; i < 8; i++) out.write((int) ((v >>> (i * 8)) & 0xff));
     }
 }

@@ -30,33 +30,53 @@ const (
 	deviceTreeSize = 51568
 )
 
+// The App cryptex (Cryptex1,AppOS in the IPSW's BuildManifest): Safari's settings pane and
+// its daemons. iOS 27.3's (24C69); the iPad's IPSW of a build has the same image as the
+// phone's.
+const (
+	appCryptexImage = "141-82350-110.dmg"
+	appCryptexSize  = 18874368
+)
+
 // A device's firmware: its IPSW and the members of it install reads. A watch has no OS
-// cryptex: its shared cache is on the System volume.
+// cryptex: its shared cache is on the System volume. An Apple TV has no IPSW at all: Apple
+// publishes only the full OTA update, which has the System volume's files (ota.go).
 type firmwareSet struct {
 	ipswSize        int64
 	systemImage     string
 	systemSize      uint64
 	cryptexImage    string // "" when the firmware has none
 	cryptexSize     uint64
-	appCryptexImage string // "" when the firmware has none (macOS Safari App cryptex)
+	appCryptexImage string // "" when the firmware has none (Safari's App cryptex)
 	appCryptexSize  uint64
 	deviceTree      string
 	deviceTreeSize  uint64
+	ota             string // the update, where there is no IPSW: the rest but the tree's name is "" and 0
+	otaSize         int64
 }
 
 const (
 	phoneDevice = "iPhone14,7"
 	macDevice   = "MacBookAir10,1"
+	tvDevice    = "AppleTV14,1"
 )
 
 // The firmwares install knows, by device. Device.java lists the same IPSW members.
 var firmwares = map[string]firmwareSet{
-	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, "", 0, deviceTree, deviceTreeSize},
-	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613},
+	phoneDevice: {ipswSize, systemImage, systemSize, cryptexImage, cryptexSize, appCryptexImage, appCryptexSize, deviceTree, deviceTreeSize, "", 0},
+	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
-	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208},
+	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, "", 0},
 	// iPad mini (6th generation), Wi-Fi: iPadOS 27.3 (24C69), laid out as the phone's.
-	"iPad14,1": {11279808716, "141-81552-100.dmg.aea", 8187281408, "141-80839-108.dmg.aea", 2483027968, "", 0, "DeviceTree.j310ap.im4p", 40080},
+	"iPad14,1": {11279808716, "141-81552-100.dmg.aea", 8187281408, "141-80839-108.dmg.aea", 2483027968, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40080, "", 0},
+	// HomeView: 27.3 (24V669), laid out as the watch's.
+	"HomeAccessory17,1": {8534079936, "141-74088-081.dmg.aea", 7449083904, "", 0, "", 0, "DeviceTree.j490ap.im4p", 48817, "", 0},
+	// Apple TV 4K (3rd generation): tvOS 27.3 (24K312).
+	tvDevice: {
+		deviceTree: "DeviceTree.j255ap.im4p",
+		ota:        "e5684ea174d0f327dbd3b8ecb297520eb0aa24f6d6d0a79facce1273800e80b3.aea",
+		otaSize:    4966055936,
+	},
 }
 
 // members are what install reads of the firmware's IPSW, the device tree first; the
@@ -119,6 +139,53 @@ func installOptions(dest string, system bool, cacheDir string) extractOptions {
 	return opts
 }
 
+// openLocal reads the members of an IPSW in place, less the tiny device tree, which it
+// writes to treePath: large AEA members are never copied.
+func openLocal(source *os.File, fw firmwareSet, img func(string) string, treePath string) (func(string) (*image, error), error) {
+	archive, err := openLocalIPSW(source, fw)
+	if err != nil {
+		return nil, err
+	}
+	tree, err := archive.tree()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(treePath, tree, 0600); err != nil {
+		return nil, err
+	}
+	return func(name string) (*image, error) {
+		if !archive.isStored(name) {
+			tmp := img(name) + ".local"
+			if err := archive.extractFile(name, tmp); err != nil {
+				return nil, err
+			}
+			im, err := openImage(tmp)
+			os.Remove(tmp)
+			return im, err
+		}
+		r, size, err := archive.section(name)
+		if err != nil {
+			return nil, err
+		}
+		return openImageSource(img(name), r, size)
+	}, nil
+}
+
+// mkdirInRoot makes dir, a path under root, and refuses one that the links of the volume
+// already unpacked there lead out of it.
+func mkdirInRoot(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil {
+		return err
+	}
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return r.MkdirAll(rel, 0o755)
+}
+
 // install makes a root ikernel boots out of the downloaded members, in `root`, which must
 // not exist yet or be what an interrupted install left (it is started over).
 func install(args []string) error {
@@ -131,7 +198,7 @@ func install(args []string) error {
 	keep := fl.Bool("keep", false, "keep the images afterwards")
 	device := fl.String("device", phoneDevice, "the device the firmware is for")
 	fl.Parse(args)
-	if *firmware == "" || *root == "" || *ikernel == "" {
+	if *firmware == "" || *root == "" || *ikernel == "" || fl.NArg() != 0 {
 		usage()
 	}
 	fw, ok := firmwares[*device]
@@ -140,47 +207,36 @@ func install(args []string) error {
 	}
 	img := func(name string) string { return filepath.Join(*firmware, name) }
 	open := func(name string) (*image, error) { return openImage(img(name)) }
+	// Where the registry step reads the device tree, which an OTA is unpacked with.
+	treePath := img(fw.deviceTree)
 	if *local {
+		treePath += ".local"
+		defer os.Remove(treePath)
+		var err error
 		if err := os.MkdirAll(*firmware, 0700); err != nil {
 			return err
 		}
 		source := os.Stdin
 		if *socket != "" {
-			var err error
 			source, err = receiveFirmwareFD(*socket)
 			if err != nil {
 				return err
 			}
 			defer source.Close()
 		}
-		archive, err := openLocalIPSW(source, fw)
-		if err != nil {
-			return err
-		}
-		tree, err := archive.tree()
-		if err != nil {
-			return err
-		}
-		// Keep the tiny device tree separate; large AEA members are never copied.
-		if err := os.WriteFile(img(fw.deviceTree)+".local", tree, 0600); err != nil {
-			return err
-		}
-		defer os.Remove(img(fw.deviceTree) + ".local")
-		open = func(name string) (*image, error) {
-			if !archive.isStored(name) {
-				tmp := img(name) + ".local"
-				if err := archive.extractFile(name, tmp); err != nil {
+		if fw.ota != "" {
+			open = func(name string) (*image, error) {
+				info, err := source.Stat()
+				if err != nil {
 					return nil, err
 				}
-				im, err := openImage(tmp)
-				os.Remove(tmp)
-				return im, err
+				if info.Size() != fw.otaSize {
+					return nil, fmt.Errorf("the selected file is not the %s update", *device)
+				}
+				return openImageSource(img(name), source, info.Size())
 			}
-			r, size, err := archive.section(name)
-			if err != nil {
-				return nil, err
-			}
-			return openImageSource(img(name), r, size)
+		} else if open, err = openLocal(source, fw, img, treePath); err != nil {
+			return err
 		}
 	}
 	if err := os.RemoveAll(*root); err != nil {
@@ -201,7 +257,11 @@ func install(args []string) error {
 
 	// The System volume, with what restore leaves of the Data volume under private/var.
 	step("system")
-	im, err := open(fw.systemImage)
+	systemImage := fw.systemImage
+	if fw.ota != "" {
+		systemImage = fw.ota
+	}
+	im, err := open(systemImage)
 	if err != nil {
 		return err
 	}
@@ -209,7 +269,11 @@ func install(args []string) error {
 	if fw.cryptexImage == "" {
 		systemCache = iosCacheDir
 	}
-	err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
+	if fw.ota != "" {
+		err = extractOTA(im, fw.deviceTree, treePath, *root, otaInstallOptions(*root), progressBytes)
+	} else {
+		err = extract(im, "", *root, installOptions(*root, true, systemCache), progressBytes)
+	}
 	im.Close()
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
@@ -230,7 +294,9 @@ func install(args []string) error {
 			cryptexRoot = filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/OS")
 			cryptexCache = macCacheDir
 		}
-		err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+		if err = mkdirInRoot(*root, cryptexRoot); err == nil {
+			err = extract(im, "", cryptexRoot, installOptions(cryptexRoot, false, cryptexCache), progressBytes)
+		}
 		im.Close()
 		if err != nil {
 			return fmt.Errorf("OS cryptex: %w", err)
@@ -238,7 +304,7 @@ func install(args []string) error {
 		cacheDir = filepath.Join(cryptexRoot, cryptexCache)
 		if *device == macDevice {
 			linkDir := filepath.Join(*root, "System/Cryptexes")
-			if err := os.MkdirAll(linkDir, 0o755); err != nil {
+			if err := mkdirInRoot(*root, linkDir); err != nil {
 				return err
 			}
 			link := filepath.Join(linkDir, "OS")
@@ -253,15 +319,26 @@ func install(args []string) error {
 			if err != nil {
 				return err
 			}
-			appCryptexRoot := filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/App")
-			err = extract(im, "", appCryptexRoot, extractOptions{}, progressBytes)
+			// Where the System volume's System/Cryptexes/App points: on the phone and the
+			// iPad a link the volume has, which without this dangles, and with it
+			// System/Library/PreferenceBundles/MobileSafariSettings.bundle (issue #3163).
+			appCryptexRoot := filepath.Join(*root, "private/preboot/Cryptexes/App")
+			if *device == macDevice {
+				appCryptexRoot = filepath.Join(*root, "System/Volumes/Preboot/Cryptexes/App")
+			}
+			// No progress of its own: it is in the cryptex step, whose count the OS cryptex
+			// has just brought to its end, and a second count from zero would take the
+			// app's bar back. The image is small beside it.
+			if err = mkdirInRoot(*root, appCryptexRoot); err == nil {
+				err = extract(im, "", appCryptexRoot, extractOptions{}, nil)
+			}
 			im.Close()
 			if err != nil {
 				return fmt.Errorf("App cryptex: %w", err)
 			}
 			if *device == macDevice {
 				linkDir := filepath.Join(*root, "System/Cryptexes")
-				if err := os.MkdirAll(linkDir, 0o755); err != nil {
+				if err := mkdirInRoot(*root, linkDir); err != nil {
 					return err
 				}
 				link := filepath.Join(linkDir, "App")
@@ -280,9 +357,8 @@ func install(args []string) error {
 	}
 
 	step("registry")
-	treePath := img(fw.deviceTree)
-	if *local {
-		treePath += ".local"
+	if _, err := ensureDeviceIdentity(*root); err != nil {
+		return fmt.Errorf("device identity: %w", err)
 	}
 	if err := installRegistry(*root, treePath); err != nil {
 		return fmt.Errorf("registry: %w", err)
@@ -294,7 +370,7 @@ func install(args []string) error {
 			return fmt.Errorf("macOS data volume: %w", err)
 		}
 	} else {
-		if err := prepareData(*root, *ikernel, false); err != nil {
+		if err := prepareData(*root, *ikernel, false, "no"); err != nil {
 			return fmt.Errorf("data volume: %w", err)
 		}
 	}
@@ -305,8 +381,14 @@ func install(args []string) error {
 			return err
 		}
 	}
+	// From here on the app takes the root as it is, and the images go, below or by the app: a
+	// phone that restarts on its own soon after must not have a root of empty files and
+	// nothing to make it from again.
+	if err := syncRoot(*root); err != nil {
+		return err
+	}
 	if !*keep && !*local {
-		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage} {
+		for _, name := range []string{fw.systemImage, fw.cryptexImage, fw.appCryptexImage, fw.ota} {
 			if name == "" {
 				continue
 			}

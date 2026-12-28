@@ -70,11 +70,7 @@
     <string name="access_step_actions">音量を下げるボタンを長押しすると、クイックアクション（ホーム、Appスイッチャー、サイドボタン、コントロールセンター、ダイレクトタッチ、設定）が開きます。短く押すと、離したときに iOS に送られます。同じコマンドは iOS 画面に対するスクリーンリーダーのアクションにもあります。</string>
     <string name="access_step_keyboard">ハードウェアキーボードのキーは、VoiceOver のキーボードコマンドも含めて iOS に送られます。SandFly のキーボード入力のオン・オフのコマンドは SandFly に残ります。</string>
     <string name="first_boot_screen_reader">スクリーンリーダーでは、音量を下げるボタンを長押ししてクイックアクションを開き、ホーム、Appスイッチャー、サイドボタンを使えます。</string>
-    <string name="settings_performance">スクリーンリーダーのパフォーマンスモード</string>
-    <string name="settings_performance_detail">スクリーンリーダーがオンのとき、iOS は最大 60 Hz、1 ポイントあたり 2 ピクセルで描画し、「視差効果を減らす」と「透明度を下げる」をオンにし、起動アニメーションを省略します。次回の起動時に適用されます。</string>
+    <string name="settings_reader_performance">スクリーンリーダーのパフォーマンスモード</string>
+    <string name="settings_reader_performance_detail">スクリーンリーダーがオンのとき、iOS は最大 60 Hz、1 ポイントあたり 2 ピクセルで描画し、「視差効果を減らす」と「透明度を下げる」をオンにし、起動アニメーションを省略します。次回の起動時に適用されます。</string>
     <string name="access_leave">iDroid を終了</string>
-    <string name="settings_pin">iDroid を固定</string>
-    <string name="settings_pin_detail">スクリーンリーダーがオンのとき、画面の固定で iDroid を画面に保ちます。Android のホームと履歴のジェスチャは動作しません。固定の確認が表示されます。クイックアクションの「iDroid を終了」で固定を解除します。</string>
-    <string name="settings_stop_with_task">閉じたら iOS を停止</string>
-    <string name="settings_stop_with_task_detail">履歴から iDroid を削除すると iOS が停止し、次回の起動時に起動し直します。オフ：iOS はバックグラウンドで動作し続けます。</string>
 </resources>

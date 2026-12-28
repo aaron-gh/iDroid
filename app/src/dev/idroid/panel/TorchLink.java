@@ -42,6 +42,11 @@ final class TorchLink {
 
     private static TorchLink instance;
 
+    /** The LED of an open camera, lit by its capture requests. Answers with cameraTorchSet. */
+    interface CameraTorch {
+        void set(boolean on);
+    }
+
     private final Context app;
     private final Object lock = new Object();
     private final Object hwLock = new Object();
@@ -52,8 +57,10 @@ final class TorchLink {
     private int maxStrength;
     private byte[] lastStatus;
     private boolean fresh;
+    private CameraTorch cameraTorch;
     private LocalSocket socket;
-    private boolean started;
+    private int pokeGen;
+    private volatile boolean initialized;
 
     private TorchLink(Context c) {
         app = c;
@@ -64,8 +71,22 @@ final class TorchLink {
     }
 
     static synchronized void start(Context c) {
-        if (instance == null) instance = new TorchLink(c.getApplicationContext());
-        instance.begin();
+        if (instance != null) return;
+        instance = new TorchLink(c.getApplicationContext());
+        new Thread(instance::begin, "torch-link").start();
+    }
+
+    /** Wakes any reconnect backoff immediately when a new ikernel process starts. */
+    static void poke() {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return;
+        synchronized (t.lock) {
+            t.pokeGen++;
+            t.lock.notifyAll();
+        }
     }
 
     /** Turns the LED off if iDroid turned it on (e.g. on Kernel.shutdown()). */
@@ -74,7 +95,90 @@ final class TorchLink {
         synchronized (TorchLink.class) {
             t = instance;
         }
-        if (t != null) t.turnOffIfOwned();
+        // Until the probe completes this link cannot own a torch or accept a request.
+        if (t != null && t.initialized) t.turnOffIfOwned();
+    }
+
+    private boolean matchesFlashCamera(String id, boolean hasFlash) {
+        return id.equals(cameraId) || (hasFlash && cameraId != null);
+    }
+
+    /**
+     * A camera is opening. Claim the torch slot before openCamera() triggers
+     * onTorchModeUnavailable() so guest torch requests during open/configure go to the camera
+     * session instead of failing with CAMERA_IN_USE.
+     */
+    static void cameraOpening(String id, boolean hasFlash, CameraTorch torch) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null || !t.initialized || !t.matchesFlashCamera(id, hasFlash)) return;
+        synchronized (t.hwLock) {
+            synchronized (t.lock) {
+                t.cameraTorch = torch;
+                t.state.beginCameraTakeover();
+            }
+        }
+        t.publishStatus();
+    }
+
+    static boolean cameraConfigured(String id, boolean hasFlash, CameraTorch torch) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null || !t.initialized || !t.matchesFlashCamera(id, hasFlash)) return false;
+        synchronized (t.hwLock) {
+            synchronized (t.lock) {
+                if (t.cameraTorch == null) t.state.beginCameraTakeover();
+                t.cameraTorch = torch;
+                return t.state.cameraConfigured();
+            }
+        }
+    }
+
+    static boolean isCurrentCameraRequest(CameraTorch torch, boolean on) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return false;
+        synchronized (t.lock) {
+            return t.cameraTorch == torch && t.state.isCurrentCameraRequest(on);
+        }
+    }
+
+    /** What the camera's repeating request does with the LED, once Android took a change. */
+    static void cameraTorchSet(CameraTorch torch, boolean on) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return;
+        synchronized (t.lock) {
+            if (t.cameraTorch != torch) return;
+            t.state.setCameraOn(on);
+        }
+        t.publishStatus();
+    }
+
+    static void cameraClosed(CameraTorch torch) {
+        TorchLink t;
+        synchronized (TorchLink.class) {
+            t = instance;
+        }
+        if (t == null) return;
+        boolean releaseStandalone;
+        synchronized (t.hwLock) {
+            synchronized (t.lock) {
+                if (t.cameraTorch != torch) return;
+                t.cameraTorch = null;
+                releaseStandalone = t.state.endCamera();
+            }
+            if (releaseStandalone) t.turnOffIfOwnedLocked();
+        }
+        t.publishStatus();
     }
 
     static int levelToStrength(float level, int maxStrength) {
@@ -86,8 +190,7 @@ final class TorchLink {
     }
 
     private void begin() {
-        if (started) return;
-        started = true;
+        // Camera enumeration can block on Binder. Do it on the link thread before connecting.
         cm = app.getSystemService(CameraManager.class);
         probeHardware();
         synchronized (lock) {
@@ -140,7 +243,8 @@ final class TorchLink {
                 Log.w(TAG, "cannot register torch callback", e);
             }
         }
-        new Thread(this::run, "torch-link").start();
+        initialized = true;
+        run();
     }
 
     private void probeHardware() {
@@ -233,8 +337,15 @@ final class TorchLink {
             op = REQUEST_OFF;
         }
         synchronized (hwLock) {
+            final CameraTorch torch;
             synchronized (lock) {
                 if (socket != s) return;
+                torch = cameraTorch;
+                if (torch != null) state.onCameraTorchRequested(op == REQUEST_ON);
+            }
+            if (torch != null) {
+                torch.set(op == REQUEST_ON);
+                return;
             }
             if (op == REQUEST_RELEASE) {
                 turnOffIfOwnedLocked();
@@ -287,10 +398,13 @@ final class TorchLink {
 
     private void turnOffIfOwnedLocked() {
         final int releaseAction;
+        final CameraTorch torch;
         synchronized (lock) {
+            torch = cameraTorch;
             releaseAction = state.beginReleaseIfOwned(callbackHandler != null,
                     cm != null && cameraId != null);
         }
+        if (torch != null) torch.set(false);  // an ON may still be on its way to the camera
         if (releaseAction == TorchLinkState.RELEASE_NOOP) return;
         try {
             cm.setTorchMode(cameraId, false);
@@ -306,10 +420,12 @@ final class TorchLink {
     }
 
     private void run() {
+        int attempt = 0;
         while (true) {
             byte[] status = null;
             LocalSocket s = null;
             boolean interrupted = false;
+            int seenPoke = 0;
             synchronized (lock) {
                 while (!fresh) {
                     try {
@@ -320,6 +436,7 @@ final class TorchLink {
                     }
                 }
                 if (!interrupted) {
+                    seenPoke = pokeGen;
                     status = lastStatus;
                     fresh = false;
                     s = socket;
@@ -334,11 +451,25 @@ final class TorchLink {
                 OutputStream out = s.getOutputStream();
                 out.write(status);
                 out.flush();
+                attempt = 0;
             } catch (IOException e) {
                 lost(s);
-                try {
-                    Thread.sleep(1000);
-                } catch (InterruptedException x) {
+                long delayMs = BootWait.retryDelayMs(attempt++, 1000);
+                long deadline = System.nanoTime() + delayMs * 1_000_000L;
+                synchronized (lock) {
+                    while (pokeGen == seenPoke) {
+                        long leftNs = deadline - System.nanoTime();
+                        if (leftNs <= 0) break;
+                        try {
+                            lock.wait(leftNs / 1_000_000L, (int) (leftNs % 1_000_000L));
+                        } catch (InterruptedException x) {
+                            interrupted = true;
+                            break;
+                        }
+                    }
+                    if (pokeGen != seenPoke) attempt = 0;
+                }
+                if (interrupted) {
                     turnOffIfOwned();
                     return;
                 }
@@ -366,7 +497,7 @@ final class TorchLink {
     private void readLoop(LocalSocket s) {
         byte[] pkt = new byte[12];
         try {
-            InputStream in = s.getInputStream();
+            InputStream in = new LocalSocketInput(s.getInputStream());
             while (true) {
                 int have = 0;
                 while (have < pkt.length) {

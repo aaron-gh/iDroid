@@ -1,0 +1,763 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Makes idroid.run from site/: what .github/workflows/site.yml publishes.
+
+A page in site/ is an index.html (site/index.html is /, site/devices/index.html is /devices/)
+that holds both of its languages: an element whose class is "en" or "zh" is in that language
+alone, and an attribute data-zh-NAME gives attribute NAME its Chinese value. The build writes
+the English page at the page's address and the Chinese one under /zh/, each without the other
+language, and puts in what every page shares:
+
+  <!--#head-->    the head: canonical address, hreflang, Open Graph, the redirect of a reader
+                  whose browser (or whose earlier choice) asks for another of its languages
+  <!--#nav-->     site/_partials/nav.html
+  <!--#footer-->  site/_partials/footer.html
+  <!--#langs-->   in the bar at the top, the page in each language
+  <!--#crumbs-->  the way back to the home page
+  <!--#docs-->    site/_partials/docs.html, the guides' own menu, with this page marked in it
+
+and the structured data a page's content gives: its WebPage, its breadcrumbs, and an FAQPage
+of its <details> questions, in its language. {{version}} and the like are the latest
+release's (CONTEXT below).
+
+Any further language (CATALOGS below) has some of the pages, under /LANGUAGE/, made from the
+English ones with the translations in site/_lang/LANGUAGE.txt: entries of a line "en: " with
+the English of an element or attribute as the page has it, spaces aside, and a line with the
+translation, which keeps the English one's tags. English without a translation stays English
+there, and the build names it, and names each entry that no page uses any more; neither stops
+it, so a page's English can change before its translations do.
+
+The download page and the release notes come from GitHub's releases: /download/ offers the
+latest release's APK, and /releases/VERSION/ has each release's notes, its English and its
+Chinese half (the notes are English, a rule, then Chinese, as the app's UpdateFeed reads them).
+
+Names beginning with "_" in site/ are the build's own and are not published. The build ends by
+checking that every address a page links to on the site is there.
+
+  scripts/build-site.py [--out build/site] [--releases FILE] [--save-releases FILE]
+
+--out is a new or empty directory, or one the script made before (it leaves a file named
+.build-site there): it is cleared and filled again, and any other is refused.
+
+GH_TOKEN or GITHUB_TOKEN, where set, is sent to GitHub's API. --releases reads the releases from
+a file --save-releases wrote, to build again without asking GitHub.
+"""
+
+import argparse
+import datetime
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC = ROOT / "site"
+BASE = "https://idroid.run"
+ADSENSE = "pub-2610070972052494"  # the AdSense account whose ads the site shows
+REPO = "tiann/iDroid"
+
+LANGS = ("en", "zh")  # what a page in site/ holds
+OTHER = {"en": "zh", "zh": "en"}
+CATALOGS = {"ru": ("/", "/download/", "/docs/install/")}  # what site/_lang/ translates, and the pages
+NAMES = {"en": "English", "zh": "中文", "ru": "Русский"}  # every language, as the bar at the top lists them
+HTML_LANG = {"en": "en", "zh": "zh-Hans", "ru": "ru"}
+OG_LOCALE = {"en": "en_US", "zh": "zh_CN", "ru": "ru_RU"}
+OG_IMAGE = {"en": "/og.jpg", "zh": "/og-zh.jpg", "ru": "/og.jpg"}
+OG_ALT = {
+    "en": "iDroid: Run iOS on Android, and iPadOS, macOS, watchOS and tvOS too. No flashing, no root, no emulation, open source.",
+    "zh": "iDroid：在安卓上运行 iOS，还有 iPadOS、macOS、watchOS 和 tvOS。不刷机、不 root、没有模拟器、开源。",
+    "ru": "iDroid: iOS на Android, а также iPadOS, macOS, watchOS и tvOS. Без перепрошивки, без root, без эмуляции, открытый код.",
+}
+HOME = {"en": "Home", "zh": "首页", "ru": "Главная"}
+RELEASES = {"en": "Releases", "zh": "版本"}
+DOCS = {"en": "Guides", "zh": "使用指南", "ru": "Справка"}
+MARK = ".build-site"  # in an output directory: this script made it, and may clear it
+MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December")
+MONTHS_RU = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+             "сентября", "октября", "ноября", "декабря")
+
+
+def fail(msg):
+    sys.exit(f"build-site: {msg}")
+
+
+# ---------- one language of a page ----------
+
+TAG = re.compile(r"<!--.*?-->|<(/?)([a-zA-Z][a-zA-Z0-9-]*)((?:[^>\"']|\"[^\"]*\"|'[^']*')*)>", re.S)
+RAW = {"script", "style"}
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+
+
+def lang_of(attrs):
+    m = re.search(r"(?:^|\s)class=(?:\"([^\"]*)\"|'([^']*)')", attrs)
+    if not m:
+        return None
+    classes = (m.group(1) if m.group(1) is not None else m.group(2)).split()
+    return "en" if "en" in classes else "zh" if "zh" in classes else None
+
+
+def raw_end(text, name, start):
+    end = re.compile(rf"</{name}(?=[\t\n\f\r />])[^>]*>", re.I | re.ASCII).search(text, start)
+    if not end:
+        fail(f"<{name}> without its end")
+    return end.end()
+
+
+def element_end(text, m):
+    """The element that the tag m starts: where its content ends, and where it does."""
+    name, depth, end = m.group(2).lower(), 1, m.end()
+    while depth:
+        n = TAG.search(text, end)
+        if not n:
+            fail(f"<{name}> at {text[:m.start()].count(chr(10)) + 1} without its end")
+        end = n.end()
+        tag = n.group(2).lower() if n.group(2) else ""
+        if not n.group(1) and tag in RAW:
+            end = raw_end(text, tag, end)
+        elif tag == name:
+            depth += -1 if n.group(1) else 1
+    return n.start(), end
+
+
+def only(text, lang):
+    """The text without the elements of the other language."""
+    other, out, kept, pos = OTHER[lang], [], 0, 0
+    while True:
+        m = TAG.search(text, pos)
+        if not m:
+            break
+        if m.group(0).startswith("<!--") or m.group(1):
+            pos = m.end()
+            continue
+        name, attrs = m.group(2).lower(), m.group(3)
+        if name in RAW:
+            end = raw_end(text, name, m.end())
+        elif lang_of(attrs) == other and (name in VOID or attrs.rstrip().endswith("/")):
+            end = m.end()
+        elif lang_of(attrs) == other:
+            end = element_end(text, m)[1]
+        else:
+            pos = m.end()
+            continue
+        if lang_of(attrs) == other:
+            out.append(text[kept:m.start()])
+            kept = end
+        pos = end
+    out.append(text[kept:])
+    return "".join(out)
+
+
+def outside_raw(text, fn):
+    """fn applied to the text outside <script> and <style> elements."""
+    parts, pos = [], 0
+    for m in re.finditer(r"<(script|style)\b.*?</\1>", text, re.S | re.I):
+        parts.append(fn(text[pos:m.start()]))
+        parts.append(m.group(0))
+        pos = m.end()
+    parts.append(fn(text[pos:]))
+    return "".join(parts)
+
+
+def zh_attributes(text, lang):
+    """data-zh-NAME="value": NAME's value in a Chinese page; gone from both."""
+    def tag(m):
+        t = m.group(0)
+        zh = re.findall(r'\sdata-zh-([a-z-]+)="([^"]*)"', t)
+        if not zh:
+            return t
+        t = re.sub(r'\sdata-zh-[a-z-]+="[^"]*"', "", t)
+        if lang == "zh":
+            for name, value in zh:
+                t, n = re.subn(r'(\s' + name + r'=")[^"]*"', lambda a: a.group(1) + value + '"', t, count=1)
+                if not n:
+                    fail(f"data-zh-{name} on a tag without {name}: {t[:80]}")
+        return t
+    return outside_raw(text, lambda s: re.sub(r"<[a-zA-Z][^>]*>", tag, s))
+
+
+class Catalog:
+    """A language's translations of the pages' English: site/_lang/LANGUAGE.txt."""
+
+    def __init__(self, lang, text):
+        self.lang, self.table, self.used, self.missing = lang, {}, set(), {}
+        en = None
+        for number, line in enumerate(text.splitlines(), 1):
+            where = f"_lang/{lang}.txt:{number}"
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            which, _, value = line.partition(": ")
+            if which == "en" and en is None:
+                en = self.key(value)
+                if en in self.table:
+                    fail(f"{where}: a second translation of {en!r}")
+            elif which == lang and en is not None:
+                if sorted(re.findall(r"<[^>]*>", en)) != sorted(re.findall(r"<[^>]*>", value)):
+                    fail(f"{where}: not the tags of {en!r}")
+                self.table[en], en = value, None
+            else:
+                fail(f'{where}: not an "en: " line with a "{lang}: " line after it')
+        if en is not None:
+            fail(f"_lang/{lang}.txt: no translation of {en!r}")
+
+    @staticmethod
+    def key(text):
+        return " ".join(text.split())
+
+    def say(self, text, optional=False):
+        key = self.key(text)
+        if key in self.table:
+            self.used.add(key)
+            return self.table[key]
+        if not optional:
+            self.missing[key] = True
+        return text
+
+
+def translated(text, catalog):
+    """A page's text in a catalog's language: its English elements and attributes, translated."""
+    text, out, kept, pos = only(text, "en"), [], 0, 0
+    while True:
+        m = TAG.search(text, pos)
+        if not m:
+            break
+        pos = m.end()
+        if m.group(0).startswith("<!--") or m.group(1):
+            continue
+        name, attrs = m.group(2).lower(), m.group(3)
+        if name in RAW:
+            pos = raw_end(text, name, pos)
+            continue
+        english = lang_of(attrs) == "en"
+        # An address keeps its English value; a name or a description is text.
+        named = set(re.findall(r'\sdata-zh-([a-z-]+)="', attrs)) - {"href", "src"}
+
+        def attribute(a):
+            if a.group(2) not in named | {"alt", "title", "aria-label"} or not a.group(3):
+                return a.group(0)
+            optional = a.group(2) not in named and not english
+            return f'{a.group(1)}{a.group(2)}="{catalog.say(a.group(3), optional)}"'
+        tag = re.sub(r'\sdata-zh-[a-z-]+="[^"]*"', "", m.group(0))
+        tag = re.sub(r'(\s)([a-z-]+)="([^"]*)"', attribute, tag)
+        out.append(text[kept:m.start()])
+        if english:
+            tag = re.sub(r"""(\sclass=["'](?:[^"']*\s)?)en(?=[\s"'])""", rf"\g<1>{catalog.lang}", tag, count=1)
+        out.append(tag)
+        kept = m.end()
+        if english and name not in VOID:
+            inner, pos = element_end(text, m)
+            out.append(catalog.say(text[m.end():inner]))
+            kept = inner
+    out.append(text[kept:])
+    return "".join(out)
+
+
+def localized(text, lang, catalogs):
+    return translated(text, catalogs[lang]) if lang in catalogs else zh_attributes(only(text, lang), lang)
+
+
+def own_links(text, lang, paths):
+    """The site's own pages, in a page of another language than English, are that language's: of the
+    paths, those it has."""
+    if lang == "en":
+        return text
+
+    def link(m):
+        path, query, frag = m.group(1), m.group(2) or "", m.group(3) or ""
+        return f'href="/{lang}{path}{query}{frag}"' if path in paths else m.group(0)
+    return outside_raw(text, lambda s: re.sub(r'href="(/[^"#?]*)(\?[^"#]*)?(#[^"]*)?"', link, s))
+
+
+def text_of(fragment):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", fragment))).strip()
+
+
+def local(path, lang):
+    return path if lang == "en" else f"/{lang}{path}"
+
+
+def address(path, lang):
+    return BASE + local(path, lang)
+
+
+def day(iso, lang):
+    d = datetime.date.fromisoformat(iso[:10])
+    if lang == "zh":
+        return f"{d.year} 年 {d.month} 月 {d.day} 日"
+    if lang == "ru":
+        return f"{d.day} {MONTHS_RU[d.month - 1]} {d.year} г."
+    return f"{MONTHS[d.month - 1]} {d.day}, {d.year}"
+
+
+def git_date(*paths):
+    """The date of the last commit that changed any of the paths."""
+    r = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%cs", "--", *map(str, paths)],
+                       capture_output=True, text=True)
+    return r.stdout.strip() or datetime.date.today().isoformat()
+
+
+# ---------- what every page shares ----------
+
+def head(page, lang, title, description):
+    url = address(page["path"], lang)
+    others = [other for other in page["langs"] if other != lang]
+    h = [
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta name="theme-color" content="#000000">',
+        '<link rel="icon" href="/idroid-logo.svg" type="image/svg+xml">',
+        '<link rel="stylesheet" href="/site.css">',
+        f'<link rel="canonical" href="{url}">',
+    ]
+    if others:
+        h += [f'<link rel="alternate" hreflang="{HTML_LANG[l]}" href="{address(page["path"], l)}">' for l in page["langs"]]
+        h.append(f'<link rel="alternate" hreflang="x-default" href="{address(page["path"], "en")}">')
+    t, d = html.escape(title), html.escape(description)
+    image = BASE + OG_IMAGE[lang]
+    h += [
+        '<meta property="og:type" content="website">',
+        f'<meta property="og:url" content="{url}">',
+        f'<meta property="og:title" content="{t}">',
+        f'<meta property="og:description" content="{d}">',
+        '<meta property="og:site_name" content="iDroid">',
+        f'<meta property="og:locale" content="{OG_LOCALE[lang]}">',
+    ]
+    h += [f'<meta property="og:locale:alternate" content="{OG_LOCALE[other]}">' for other in others]
+    h += [
+        f'<meta property="og:image" content="{image}">',
+        '<meta property="og:image:width" content="1200">',
+        '<meta property="og:image:height" content="630">',
+        f'<meta property="og:image:alt" content="{html.escape(OG_ALT[lang])}">',
+        '<meta name="twitter:card" content="summary_large_image">',
+        f'<meta name="twitter:title" content="{t}">',
+        f'<meta name="twitter:description" content="{d}">',
+        f'<meta name="twitter:image" content="{image}">',
+        '<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1">',
+        '<link rel="alternate" type="text/plain" href="https://idroid.run/llms.txt" title="iDroid for language models (llms.txt)">',
+    ]
+    # Google AdSense, on every page: where ads go is set in AdSense (Auto ads), and so is the
+    # consent message. The account is one of the sellers in site/ads.txt.
+    h.append('<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js'
+             f'?client=ca-{ADSENSE}" crossorigin="anonymous"></script>')
+    if others:
+        # A reader comes to the page in their language: the one they chose here before, else the
+        # browser's. Only the English page moves a reader by the browser's language, so a crawler
+        # (which keeps nothing and reads English) stays where it was sent.
+        there = json.dumps({other: local(page["path"], other) for other in others})
+        browser = "  to = to || (navigator.language || '').slice(0, 2).toLowerCase();\n" if lang == "en" else ""
+        h.append("<script>\n(function () {\n  var to = null, there = " + there + ";\n"
+                 "  try { to = localStorage.getItem('lang'); } catch (e) {}\n" + browser +
+                 "  if (there[to]) location.replace(there[to] + location.search + location.hash);\n"
+                 "})();\n</script>")
+    return "\n".join(h) + "\n"
+
+
+def langs_html(page, lang):
+    """The page in each language, or where a language does not have it, its home page."""
+    links = []
+    for to, name in NAMES.items():
+        same, tag = to in page["langs"], HTML_LANG[to]
+        marks = (" data-same" if same else "") + (' aria-current="true"' if to == lang else "")
+        links.append(f'<a href="{local(page["path"] if same else "/", to)}" hreflang="{tag}" lang="{tag}" '
+                     f'data-lang-to="{to}"{marks}>{name}</a>')
+    return "".join(links)
+
+
+def modified(page, lang):
+    """The day the page last changed: a translated one also with its translations."""
+    return max(page["modified"], git_date(SRC / "_lang" / f"{lang}.txt")) if lang in CATALOGS else page["modified"]
+
+
+def crumbs_html(page, lang):
+    if not page["crumbs"]:
+        return ""
+    trail = [f'<a href="{path}">{html.escape(name[lang])}</a>' for name, path in page["crumbs"][:-1]]
+    trail.append(html.escape(page["crumbs"][-1][0][lang]))
+    return '<p class="crumbs">' + " / ".join(trail) + "</p>"
+
+
+def structured(text, page, lang, title, description):
+    """The page's JSON-LD: the source's own, and the WebPage, breadcrumbs and FAQ of this one."""
+    m = re.search(r'<script type="application/ld\+json">(.*?)</script>\n?', text, re.S)
+    data = json.loads(m.group(1)) if m else {"@context": "https://schema.org", "@graph": []}
+    graph = data["@graph"]
+    url = address(page["path"], lang)
+    node = {"@type": "WebPage", "@id": url + "#page", "url": url, "name": title, "description": description,
+            "inLanguage": HTML_LANG[lang], "isPartOf": {"@id": BASE + "/#site"}, "dateModified": modified(page, lang)}
+    if page["path"] == "/":
+        node["about"] = {"@id": BASE + "/#app"}
+        node["primaryImageOfPage"] = BASE + OG_IMAGE[lang]
+    if page["crumbs"]:
+        crumbs = {"@type": "BreadcrumbList", "@id": url + "#crumbs", "itemListElement": [
+            {"@type": "ListItem", "position": i + 1, "name": name[lang], "item": address(path, lang)}
+            for i, (name, path) in enumerate(page["crumbs"])]}
+        node["breadcrumb"] = {"@id": crumbs["@id"]}
+        graph.append(crumbs)
+    graph.append(node)
+    faq = [(text_of(q), text_of(a)) for q, a in
+           re.findall(r"<details>\s*<summary>(.*?)</summary>(.*?)</details>", text, re.S)]
+    if faq:
+        graph.append({"@type": "FAQPage", "@id": url + "#faq", "inLanguage": HTML_LANG[lang], "mainEntity": [
+            {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}} for q, a in faq]})
+    ld = json.dumps(data, ensure_ascii=False, indent=1).replace("</", "<\\/")
+    block = f'<script type="application/ld+json">\n{ld}\n</script>\n'
+    if m:
+        return text[:m.start()] + block + text[m.end():]
+    return text.replace("</head>", block + "</head>", 1)
+
+
+PARTIALS = {}
+
+
+def render(source, lang, page, context, paths, catalogs):
+    t = (source.replace("<!--#nav-->", PARTIALS["nav"]).replace("<!--#footer-->", PARTIALS["footer"])
+         .replace("<!--#crumbs-->", crumbs_html(page, lang))
+         .replace("<!--#docs-->", PARTIALS["docs"].replace(f'href="{page["path"]}"', f'href="{page["path"]}" aria-current="page"')))
+    t = localized(t, lang, catalogs)
+
+    def value(m):
+        if m.group(1) not in context:
+            fail(f"{page['path']}: no value for {{{{{m.group(1)}}}}}")
+        return context[m.group(1)]
+    t = re.sub(r"\{\{(\w+)\}\}", value, t)
+    t = own_links(t, lang, paths[lang]).replace("<!--#langs-->", langs_html(page, lang))
+    t, n = re.subn(r'<html lang="en">', f'<html lang="{HTML_LANG[lang]}" data-lang="{lang}">', t, count=1)
+    if not n:
+        fail(f'{page["path"]}: no <html lang="en">')
+    m = re.search(r"<title>(.*?)</title>", t, re.S)
+    title = text_of(m.group(1))
+    t = t[:m.start()] + f"<title>{html.escape(title, quote=False)}</title>" + t[m.end():]
+    description = html.unescape(re.search(r'<meta name="description" content="([^"]*)"', t).group(1))
+    t = t.replace("<!--#head-->", head(page, lang, title, description), 1)
+    return structured(t, page, lang, title, description)
+
+
+# ---------- releases ----------
+
+def fetch_releases():
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    out, n = [], 1
+    while True:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={n}",
+            headers={"Accept": "application/vnd.github.html+json", "User-Agent": "idroid-site-build",
+                     **({"Authorization": f"Bearer {token}"} if token else {})})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            got = json.load(r)
+        out += got
+        if len(got) < 100:
+            return out
+        n += 1
+
+
+def chinese(fragment):
+    words = text_of(fragment)
+    han = len(re.findall(r"[㐀-鿿]", words))
+    return han > 0.2 * len(re.findall(r"[A-Za-z]", words))
+
+
+def halves(body):
+    """The English and the Chinese notes: the parts before and from the first part in Chinese."""
+    parts = re.split(r"(?i)<hr\s*/?>", body)
+    k = next((i for i, p in enumerate(parts) if chinese(p)), None)
+    if not k:  # none in Chinese, or nothing before it
+        return body, None
+    return "<hr>".join(parts[:k]), "<hr>".join(parts[k:])
+
+
+def tidy(notes):
+    notes = re.sub(r'\sdata-[a-z-]+="[^"]*"', "", notes)
+    notes = re.sub(r'\sclass="(?:issue-link js-issue-link|commit-link|user-mention notranslate)"', "", notes)
+    return notes.replace('href="/', 'href="https://github.com/').strip()
+
+
+def sha256_of(url):
+    h = hashlib.sha256()
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "idroid-site-build"}),
+                                timeout=300) as r:
+        for chunk in iter(lambda: r.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def releases(raw):
+    out = []
+    for r in raw:
+        if r.get("draft") or r.get("prerelease") or not r.get("published_at"):
+            continue
+        tag = r["tag_name"]
+        en, zh = halves(r.get("body_html") or "")
+        apk = next((a for a in r.get("assets", []) if a["name"].endswith(".apk")), None)
+        out.append({"tag": tag, "version": tag[1:] if tag.startswith("v") else tag, "date": r["published_at"][:10],
+                    "published": r["published_at"], "page": r["html_url"], "apk": apk,
+                    "notes": {"en": tidy(en), "zh": tidy(zh) if zh else None}})
+    out.sort(key=lambda r: r["published"], reverse=True)
+    if not any(r["apk"] for r in out):
+        fail("no release with an APK")
+    return out
+
+
+def release_source(r, lang):
+    v = r["version"]
+    if lang == "en":
+        title = f"iDroid {v}: what's new"
+        desc = (f"What changed in iDroid {v}, released on {day(r['date'], 'en')}: new features, fixes and "
+                "known issues, and the APK to download.")
+        bar = [day(r["date"], "en")]
+        get, gh = "Download the APK", "On GitHub"
+    else:
+        title = f"iDroid {v} 更新说明"
+        desc = f"iDroid {v}（{day(r['date'], 'zh')}发布）的新功能、修复和已知问题，以及 APK 下载。"
+        bar = [day(r["date"], "zh")]
+        get, gh = "下载 APK", "在 GitHub 上查看"
+    if r["apk"]:
+        bar.append(f'<a href="{r["apk"]["browser_download_url"]}">{get}</a> '
+                   f'<span>({r["apk"]["size"] / 1e6:.0f} MB)</span>')
+    bar.append(f'<a href="{r["page"]}">{gh}</a>')
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<!--#head-->
+<title>{html.escape(title)}</title>
+<meta name="description" content="{html.escape(desc)}">
+</head>
+<body>
+<!--#nav-->
+<main class="page">
+  <div class="wrap">
+    <!--#crumbs-->
+    <h1>iDroid {html.escape(v)}</h1>
+    <p class="relbar">{"".join(f"<span>{b}</span>" for b in bar)}</p>
+    <div class="notes">
+{r["notes"][lang]}
+    </div>
+  </div>
+</main>
+<!--#footer-->
+</body>
+</html>
+"""
+
+
+def releases_index_source(rels):
+    def items(lang):
+        rows = []
+        for r in rels:
+            size = f' · {r["apk"]["size"] / 1e6:.0f} MB' if r["apk"] else ""
+            only_en = " · 仅英文" if lang == "zh" and not r["notes"]["zh"] else ""
+            rows.append(f'<li><a href="/releases/{r["version"]}/">iDroid {html.escape(r["version"])}</a>'
+                        f'<span class="muted">{day(r["date"], lang)}{size}{only_en}</span></li>')
+        return "\n".join(rows)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<!--#head-->
+<title><span class="en">iDroid releases: what's new in each version</span><span class="zh">iDroid 各版本更新说明</span></title>
+<meta name="description" content="Every release of iDroid, newest first, with its notes: what is new, what was fixed and what is known not to work." data-zh-content="iDroid 的所有版本，从新到旧，每个版本都有更新说明：新功能、修复和已知问题。">
+</head>
+<body>
+<!--#nav-->
+<main class="page">
+  <div class="wrap">
+    <!--#crumbs-->
+    <h1><span class="en">Releases</span><span class="zh">版本</span></h1>
+    <p class="lede"><span class="en">Each version's notes, newest first. A new version installs over the one before and keeps the iOS system. Between releases, every change is built as a <a href="/download/#beta">beta</a>, untested; Settings → About and updates offers it.</span><span class="zh">各版本的更新说明，从新到旧。新版本可以覆盖安装在旧版本上，iOS 系统会保留。两个版本之间，每次改动都会构建一个未经测试的<a href="/download/#beta">测试版</a>，可以在 设置 → 关于与更新 中开启。</span></p>
+    <ul class="relist en">
+{items("en")}
+    </ul>
+    <ul class="relist zh">
+{items("zh")}
+    </ul>
+  </div>
+</main>
+<!--#footer-->
+</body>
+</html>
+"""
+
+
+# ---------- the site ----------
+
+def output(arg):
+    """The output directory: a new or empty one, or one this script made (which it may clear)."""
+    given = Path(arg)
+    if given.is_symlink():
+        fail(f"--out {given} is a symbolic link")
+    out = given.resolve()
+    if out == SRC or SRC in out.parents or out in SRC.parents:
+        fail(f"--out {out} would overwrite the sources")
+    if out.exists() and (not out.is_dir() or any(out.iterdir()) and not (out / MARK).is_file()):
+        fail(f"--out {out} holds files this script did not make: give it a new or an empty directory")
+    return out
+
+
+def clear(out):
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    (out / MARK).write_text("Made by scripts/build-site.py, which clears this directory to build again.\n")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Makes idroid.run from site/.")
+    ap.add_argument("--out", default=str(ROOT / "build" / "site"))
+    ap.add_argument("--releases", help="read GitHub's releases from this file instead of its API")
+    ap.add_argument("--save-releases", help="write GitHub's releases to this file")
+    args = ap.parse_args()
+    out = output(args.out)
+    for flag, path in (("--releases", args.releases), ("--save-releases", args.save_releases)):
+        if path and Path(path).resolve().is_relative_to(out):
+            fail(f"{flag} {path} must be outside --out {out}")
+
+    if args.releases:
+        try:
+            raw = json.loads(Path(args.releases).read_bytes())
+        except OSError as error:
+            fail(f"--releases {args.releases}: {error.strerror or error}")
+        except ValueError as error:
+            fail(f"--releases {args.releases}: not JSON: {error}")
+    else:
+        raw = fetch_releases()
+    if args.save_releases:
+        Path(args.save_releases).write_text(json.dumps(raw))
+    rels = releases(raw)
+    # A release published before its APK is attached has no APK yet: /download/ offers the newest
+    # release that has one, and the notes index still lists every release.
+    latest = next(r for r in rels if r["apk"])
+    apk = latest["apk"]
+    digest = apk.get("digest") or ""
+    context = {
+        "version": latest["version"],
+        "release_date_en": day(latest["date"], "en"),
+        "release_date_zh": day(latest["date"], "zh"),
+        **{f"release_date_{lang}": day(latest["date"], lang) for lang in CATALOGS},
+        "release_url": latest["page"],
+        "notes_path": f"/releases/{latest['version']}/",
+        "apk_url": apk["browser_download_url"],
+        "apk_name": apk["name"],
+        "apk_mb": f"{apk['size'] / 1e6:.0f}",
+        "apk_sha256": digest[7:] if digest.startswith("sha256:") else sha256_of(apk["browser_download_url"]),
+    }
+
+    for name in ("nav", "footer", "docs"):
+        PARTIALS[name] = (SRC / "_partials" / f"{name}.html").read_text(encoding="utf-8")
+    shared = [SRC / "_partials", SRC / "site.css", Path(__file__)]
+    catalogs = {lang: Catalog(lang, (SRC / "_lang" / f"{lang}.txt").read_text(encoding="utf-8")) for lang in CATALOGS}
+
+    # The pages: (page, {lang: source}).
+    pages = []
+    for f in sorted(SRC.rglob("index.html"), key=lambda f: (len(f.parts), f)):  # the home page first
+        rel = f.parent.relative_to(SRC)
+        if any(p.startswith("_") for p in rel.parts):
+            continue
+        path = "/" if not rel.parts else "/" + "/".join(rel.parts) + "/"
+        source = f.read_text(encoding="utf-8")
+        langs = LANGS + tuple(lang for lang in CATALOGS if path in CATALOGS[lang])
+        crumbs = []
+        if path != "/":
+            h1 = re.search(r"<h1[^>]*>(.*?)</h1>", source, re.S).group(1)
+            crumbs = [(HOME, "/"), ({lang: text_of(localized(h1, lang, catalogs)) for lang in langs}, path)]
+            if path.startswith("/docs/") and path != "/docs/":
+                crumbs.insert(1, (DOCS, "/docs/"))
+        changed = git_date(f, *shared)
+        if path == "/download/":
+            changed = max(changed, latest["date"])
+        pages.append(({"path": path, "langs": langs, "crumbs": crumbs, "modified": changed},
+                      {lang: source for lang in langs}))
+    index = releases_index_source(rels)
+    pages.append(({"path": "/releases/", "langs": LANGS, "crumbs": [(HOME, "/"), (RELEASES, "/releases/")],
+                   "modified": max(rels[0]["date"], git_date(Path(__file__), *shared))},
+                  {lang: index for lang in LANGS}))
+    for r in rels:
+        # The download and release index link here even when the release has no notes.
+        langs = tuple(lang for lang in LANGS if lang == "en" or r["notes"][lang])
+        name = {lang: f"iDroid {r['version']}" for lang in LANGS}
+        pages.append(({"path": f"/releases/{r['version']}/", "langs": langs, "modified": r["date"],
+                       "crumbs": [(HOME, "/"), (RELEASES, "/releases/"), (name, f"/releases/{r['version']}/")]},
+                      {lang: release_source(r, lang) for lang in langs}))
+    paths = {lang: {page["path"] for page, _ in pages if lang in page["langs"]} for lang in NAMES}
+    for lang in CATALOGS:
+        if set(CATALOGS[lang]) != paths[lang]:
+            fail(f"{lang}: no page {' '.join(sorted(set(CATALOGS[lang]) - paths[lang]))}")
+
+    clear(out)
+    for f in sorted(SRC.rglob("*")):
+        rel = f.relative_to(SRC)
+        if f.is_dir() or any(p.startswith("_") for p in rel.parts) or f.name == "index.html":
+            continue
+        (out / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, out / rel)
+    for page, sources in pages:
+        for lang, source in sources.items():
+            dest = out / ("." + local(page["path"], lang)) / "index.html"
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(render(source, lang, page, context, paths, catalogs), encoding="utf-8")
+    for lang, catalog in catalogs.items():
+        for text in catalog.missing:
+            print(f"build-site: {lang}: no translation, so in English: {text}", file=sys.stderr)
+        for text in catalog.table.keys() - catalog.used:
+            print(f"build-site: {lang}: translated, but on no page: {text}", file=sys.stderr)
+
+    sitemap = ['<?xml version="1.0" encoding="UTF-8"?>',
+               '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">']
+    for page, _ in pages:
+        for lang in page["langs"]:
+            sitemap += ["  <url>", f"    <loc>{address(page['path'], lang)}</loc>"]
+            if len(page["langs"]) > 1:
+                sitemap += [f'    <xhtml:link rel="alternate" hreflang="{HTML_LANG[l]}" href="{address(page["path"], l)}"/>'
+                            for l in page["langs"]]
+                sitemap.append(f'    <xhtml:link rel="alternate" hreflang="x-default" href="{address(page["path"], "en")}"/>')
+            sitemap += [f"    <lastmod>{modified(page, lang)}</lastmod>", "  </url>"]
+    sitemap.append("</urlset>")
+    (out / "sitemap.xml").write_text("\n".join(sitemap) + "\n", encoding="utf-8")
+
+    check(out)
+    print(f"build-site: {sum(len(p['langs']) for p, _ in pages)} pages of {len(pages)}, latest release "
+          f"{latest['version']}, into {out}")
+
+
+def check(out):
+    """Every page: one language, no marker or value left, JSON-LD that parses, links that are there."""
+    bad = []
+    for f in sorted(out.rglob("*.html")):
+        t = f.read_text(encoding="utf-8")
+        where = "/" + str(f.relative_to(out))
+        lang = re.search(r'<html lang="[^"]*" data-lang="(\w+)"', t).group(1)
+        for left in ("{{", "<!--#"):
+            if left in t:
+                bad.append(f"{where}: {left!r} left")
+        body = re.sub(r"<(script|style)\b.*?</\1>", "", t, flags=re.S | re.I)
+        other = "(?:" + "|".join(name for name in LANGS if name != lang) + ")"
+        if (re.search(r'(?:^|\s)class="(?:[^"]* )?' + other + r'(?: [^"]*)?"', body)
+                or re.search(r"(?:^|\s)class='(?:[^']* )?" + other + r"(?: [^']*)?'", body)):
+            bad.append(f"{where}: an element of the other language")
+        if f"adsbygoogle.js?client=ca-{ADSENSE}" not in t:
+            bad.append(f"{where}: no AdSense script")
+        for ld in re.findall(r'<script type="application/ld\+json">(.*?)</script>', t, re.S):
+            try:
+                json.loads(ld)
+            except ValueError as e:
+                bad.append(f"{where}: JSON-LD: {e}")
+        for image in re.findall(r'<meta (?:property|name)="(?:og|twitter):image" content="' + re.escape(BASE) + r'(/[^"]*)"', t):
+            if not (out / image.lstrip("/")).is_file():
+                bad.append(f"{where}: its picture {image} is not on the site")
+        for link in re.findall(r'(?:href|src)="(/[^"#?]*)', body):
+            target = out / link.lstrip("/")
+            if not (target / "index.html" if link.endswith("/") else target).is_file():
+                bad.append(f"{where}: {link} is not on the site")
+    ads = out / "ads.txt"
+    if not re.search(rf"^google\.com, {ADSENSE}, DIRECT,", ads.read_text() if ads.is_file() else "", re.M):
+        bad.append(f"/ads.txt: {ADSENSE} is not a seller")
+    if bad:
+        fail("\n  " + "\n  ".join(bad))
+
+
+if __name__ == "__main__":
+    main()

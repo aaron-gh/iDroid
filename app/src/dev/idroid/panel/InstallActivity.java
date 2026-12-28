@@ -36,7 +36,7 @@ public final class InstallActivity extends Activity {
         if (request != PICK_IPA || result != RESULT_OK) return;
         ArrayList<Uri> selected = new ArrayList<>();
         if (data != null && data.getClipData() != null) {
-            selected = clipFiles(data.getClipData(), false);
+            selected = SharedFiles.clipFiles(data.getClipData(), false);
         } else if (data != null && data.getData() != null && "content".equals(data.getData().getScheme())) {
             selected.add(data.getData());
         }
@@ -58,6 +58,11 @@ public final class InstallActivity extends Activity {
     }
 
     @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(AppLanguage.wrap(base));
+    }
+
+    @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         finish();
@@ -65,13 +70,13 @@ public final class InstallActivity extends Activity {
             Toast.makeText(this, R.string.ipa_no_ios, Toast.LENGTH_LONG).show();
             return;
         }
-        // Apps are the iPhone's and the iPad's: their installer daemon takes them, and a watch has none.
-        if (!Device.current(this).ios()) {
+        // Apps are installed on iPhone, iPad, and Apple TV through idroid-installd.
+        if (!Device.current(this).supportsIpa()) {
             Toast.makeText(this, R.string.ipa_phone_only, Toast.LENGTH_LONG).show();
             return;
         }
         ClipData clip = null;
-        for (Uri u : files(getIntent())) {
+        for (Uri u : SharedFiles.files(getIntent())) {
             String name = Installer.displayName(this, u);
             // A provider that does not say the name: the contents decide (Installer).
             if (name != null && !InstallJobs.packageName(name)) {
@@ -96,37 +101,4 @@ public final class InstallActivity extends Activity {
         }
     }
 
-    private static ArrayList<Uri> clipFiles(ClipData clip, boolean single) {
-        ArrayList<Uri> out = new ArrayList<>();
-        if (clip == null) return out;
-        for (int i = 0; i < clip.getItemCount(); ++i) {
-            Uri uri = clip.getItemAt(i).getUri();
-            if (uri == null || !"content".equals(uri.getScheme()) || out.contains(uri)) continue;
-            out.add(uri);
-            if (single) break;
-        }
-        return out;
-    }
-
-    static ArrayList<Uri> files(Intent intent) {
-        ArrayList<Uri> out = new ArrayList<>();
-        String action = intent == null ? null : intent.getAction();
-        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null) {
-            out.add(intent.getData());
-        } else if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
-            boolean single = Intent.ACTION_SEND.equals(action);
-            // When streams are present the clip can also carry unrelated permission grants.
-            // Only use the clip as the file list for senders that omit EXTRA_STREAM.
-            if (!intent.hasExtra(Intent.EXTRA_STREAM)) return clipFiles(intent.getClipData(), single);
-            if (single) {
-                Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-                if (stream instanceof Uri) out.add((Uri) stream);
-            } else {
-                ArrayList<?> streams = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
-                if (streams != null) for (Object stream : streams)
-                    if (stream instanceof Uri) out.add((Uri) stream);
-            }
-        }
-        return out;
-    }
 }

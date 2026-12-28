@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import sys
+import tempfile
 import time
 import urllib.request
 import zlib
@@ -27,6 +28,7 @@ DEVICES = {
         ),
         "members": {
             "Firmware/all_flash/DeviceTree.d27ap.im4p": 51588,
+            "141-82350-110.dmg": 9287386,
             "141-81792-108.dmg.aea": 2483027968,
             "141-80802-101.dmg.aea": 8522825728,
         },
@@ -202,6 +204,7 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
     total = m["csize"]
     retries = 0
     while have < total:
+        started_have = have
         want_start = m["data"] + have
         want_end = m["data"] + total - 1
         req = urllib.request.Request(
@@ -240,8 +243,12 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
                             )
                             last_log = now
                             last_bytes = have
+                if have < total:
+                    raise RuntimeError(f"short range body: got {have - started_have} of {total - started_have} bytes")
             retries = 0
         except Exception as e:
+            if have > started_have:
+                retries = 0
             retries += 1
             if retries > 10:
                 raise RuntimeError(f"failed downloading {m['basename']}: {e}") from e
@@ -253,19 +260,29 @@ def fetch_member(url: str, out_dir: str, m: dict) -> None:
     if m["method"] == 8:
         with open(part, "rb") as f:
             raw = f.read()
-        data = zlib.decompress(raw, -zlib.MAX_WBITS)
+        try:
+            data = zlib.decompress(raw, -zlib.MAX_WBITS)
+        except zlib.error as e:
+            # A complete .part skips the download on restart, so a bad stream would fail forever.
+            os.remove(part)
+            raise RuntimeError(f"{m['basename']}: failed to inflate: {e}") from e
         if len(data) != m["usize"] or (zlib.crc32(data) & 0xFFFFFFFF) != m["crc"]:
             os.remove(part)
             raise RuntimeError(f"{m['basename']}: CRC/size mismatch after inflate")
-        with open(part, "wb") as f:
-            f.write(data)
+        # A restart resumes .part at a compressed byte offset. Keep it intact
+        # until the inflated member has been written and published.
+        with tempfile.TemporaryDirectory(dir=out_dir) as stage:
+            inflated = os.path.join(stage, m["basename"])
+            with open(inflated, "wb") as f:
+                f.write(data)
+            os.replace(inflated, whole)
+        os.remove(part)
     else:
         got_crc = file_crc32(part)
         if got_crc != m["crc"]:
             os.remove(part)
             raise RuntimeError(f"{m['basename']}: CRC mismatch (got {got_crc:#x}, want {m['crc']:#x})")
-
-    os.replace(part, whole)
+        os.replace(part, whole)
     print(f"[fetch] ready: {m['basename']}", flush=True)
 
 

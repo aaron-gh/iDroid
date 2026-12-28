@@ -50,13 +50,14 @@ enum { kSpeaker, kDeviceCount };
 #else
 enum {
   kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3, kObjActuator, kObjActuatorStream,
-  kObjMic, kObjInput, kObjSource, kObjTelemetry
+  kObjMic, kObjInput, kObjSource, kObjJack, kObjTelemetry
 };
 enum { kSpeaker, kActuator, kInput, kDeviceCount };  // the devices, as the arrays below have them
 #endif
 
 #define kDeviceUID CFSTR("Speaker")
 #if !IDROID_AUDIO_MAC
+#define kHDMIUID CFSTR("HDMI")
 #define kActuatorUID CFSTR("Actuator")
 #define kMicUID CFSTR("DigitalMic")
 #endif
@@ -103,9 +104,7 @@ static UInt32 gBufferFrames = kDefaultBufferFrames;  // guarded by gLock
 static float gVolume = -1;         // what iOS has; -1 until the first reading
 #endif
 
-#if IDROID_AUDIO_MAC
-// macOS coreaudiod mixes natively in interleaved 32-bit float; DoIOOperation converts to
-// 16-bit signed PCM before writing to /dev/idroid-audio.
+// Interleaved Float32 for the iPhone speaker and macOS coreaudiod.
 static const AudioStreamBasicDescription kFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
@@ -116,12 +115,12 @@ static const AudioStreamBasicDescription kFormat = {
     .mChannelsPerFrame = kChannels,
     .mBitsPerChannel = 32,
 };
-#else
+#if !IDROID_AUDIO_MAC
 // iPad speaker DSP graphs (speaker_general) output 4 channels (two stereo pairs); iPhone uses 2.
 // The host audio link always carries 2-channel stereo PCM, so 4-channel output is downmixed
 // to stereo in DoIOOperation.
 static UInt32 gSpeakerChannels = kChannels;
-// 麦克风固定使用双声道 PCM16，iPad 的四声道只作用于扬声器副本。
+// Only the speaker copy expands to four channels on iPad. The input stays stereo PCM16.
 static const AudioStreamBasicDescription kStereoFormat = {
     .mSampleRate = kSampleRate,
     .mFormatID = kAudioFormatLinearPCM,
@@ -151,23 +150,24 @@ static const AudioStreamBasicDescription kTelemetryFormat = {
 };
 
 static AudioStreamBasicDescription gSpeakerFormat;
+static bool gIsAppleTV;
 static pthread_once_t gSpeakerFormatOnce = PTHREAD_ONCE_INIT;
 
-// The speaker's stream is 32-bit float, as the speaker DSP graph audiomxd hosts on it processes:
-// with 16-bit samples each block's byte size came to half the frames the graph expects, and the
-// graph failed every block ('frm!', "fromByteSize...") with a C++ exception unwound through dyld.
-// DoIOOperation converts to the host link's 16-bit stereo.
 static void init_speaker_format(void) {
-  gSpeakerFormat = kStereoFormat;
-  gSpeakerFormat.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
-  gSpeakerFormat.mBitsPerChannel = 32;
+  gSpeakerFormat = kFormat;
   char machine[64] = {0};
   size_t len = sizeof machine - 1;
-  if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0 && strncmp(machine, "iPad", 4) == 0)
-    gSpeakerChannels = 4;
-  gSpeakerFormat.mChannelsPerFrame = gSpeakerChannels;
-  gSpeakerFormat.mBytesPerFrame = gSpeakerChannels * 4;
-  gSpeakerFormat.mBytesPerPacket = gSpeakerChannels * 4;
+  if (sysctlbyname("hw.machine", machine, &len, NULL, 0) == 0) {
+    if (strncmp(machine, "iPad", 4) == 0) {
+      gSpeakerChannels = 4;
+      gSpeakerFormat = kStereoFormat;
+      gSpeakerFormat.mChannelsPerFrame = 4;
+      gSpeakerFormat.mBytesPerFrame = 4 * 2;
+      gSpeakerFormat.mBytesPerPacket = 4 * 2;
+    } else if (strncmp(machine, "AppleTV", 7) == 0) {
+      gIsAppleTV = true;
+    }
+  }
 }
 
 static const AudioStreamBasicDescription* speaker_format(void) {
@@ -175,7 +175,12 @@ static const AudioStreamBasicDescription* speaker_format(void) {
   return &gSpeakerFormat;
 }
 
-// 只有宿主的两个通道都就绪才发布输入设备。用户临时关掉录音时仍保留路由。
+static bool is_apple_tv(void) {
+  pthread_once(&gSpeakerFormatOnce, init_speaker_format);
+  return gIsAppleTV;
+}
+
+// Publish the input only if the host prepared both endpoints for this boot.
 static bool mic_available(void) { return gMic >= 0 && gDemand >= 0; }
 
 // The actuator's: the same but for its one channel.
@@ -432,17 +437,24 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
   const AudioObjectID device[1] = {kObjDevice};
   const AudioObjectID stream[1] = {kObjStream};
 #else
-  static const AudioObjectID kDevices[kDeviceCount] = {kObjDevice, kObjActuator, kObjInput};
-  const UInt32 count = mic_available() ? kDeviceCount : kDeviceCount - 1;
+  const bool tv = is_apple_tv();
+  const CFStringRef output_uid = tv ? kHDMIUID : kDeviceUID;
+  static const AudioObjectID kAllDevices[kDeviceCount] = {kObjDevice, kObjActuator, kObjInput};
+  AudioObjectID devices[kDeviceCount];
+  UInt32 count = 0;
+  devices[count++] = kObjDevice;
+  if (!tv) devices[count++] = kObjActuator;
+  if (mic_available()) devices[count++] = kObjInput;
   const bool input = object == kObjInput || object == kObjMic || object == kObjSource;
   if (input && !mic_available()) return kAudioHardwareBadObjectError;
+  if (tv && (object == kObjActuator || object == kObjActuatorStream)) return kAudioHardwareBadObjectError;
   const int index = input ? kInput : object == kObjActuator || object == kObjActuatorStream ? kActuator : kSpeaker;
-  const CFStringRef uid = input ? kMicUID : index == kActuator ? kActuatorUID : kDeviceUID;
+  const CFStringRef uid = input ? kMicUID : index == kActuator ? kActuatorUID : output_uid;
   const bool telemetry = object == kObjTelemetry;
   const AudioStreamBasicDescription* format = telemetry ? &kTelemetryFormat :
       input ? &kStereoFormat : index == kActuator ? &kActuatorFormat : speaker_format();
   const UInt32 channels = format->mChannelsPerFrame;
-  const AudioObjectID device[1] = {kDevices[index]};
+  const AudioObjectID device[1] = {kAllDevices[index]};
   const AudioObjectID stream[1] = {input ? kObjMic : index == kActuator ? kObjActuatorStream : kObjStream};
 #endif
   const bool present = input ? a->mScope == kAudioObjectPropertyScopeInput || a->mScope == kAudioObjectPropertyScopeGlobal
@@ -456,15 +468,21 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
         case kAudioObjectPropertyOwnedObjects:
         case kAudioPlugInPropertyDeviceList:
+#if IDROID_AUDIO_MAC
           return put_array(kDevices, count, sizeof(AudioObjectID), inSize, outSize, out);
-        case kAudioPlugInPropertyBoxList: return put_array(kDevices, 0, sizeof(AudioObjectID), inSize, outSize, out);
+#else
+          return put_array(devices, count, sizeof(AudioObjectID), inSize, outSize, out);
+#endif
+        case kAudioPlugInPropertyBoxList: return put_array(device, 0, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioPlugInPropertyTranslateUIDToBox: PUT(AudioObjectID, kAudioObjectUnknown);
         case kAudioPlugInPropertyTranslateUIDToDevice: {
           CFStringRef wanted = qualifierSize == sizeof(CFStringRef) && qualifier ? *(CFStringRef*)qualifier : NULL;
           AudioObjectID found = kAudioObjectUnknown;
+#if IDROID_AUDIO_MAC
           if (wanted && CFEqual(wanted, kDeviceUID)) found = kObjDevice;
-#if !IDROID_AUDIO_MAC
-          if (wanted && CFEqual(wanted, kActuatorUID)) found = kObjActuator;
+#else
+          if (wanted && CFEqual(wanted, output_uid)) found = kObjDevice;
+          if (!tv && wanted && CFEqual(wanted, kActuatorUID)) found = kObjActuator;
           if (wanted && mic_available() && CFEqual(wanted, kMicUID)) found = kObjInput;
 #endif
           PUT(AudioObjectID, found);
@@ -473,6 +491,18 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
       }
       break;
 #if !IDROID_AUDIO_MAC
+    case kObjJack:
+      if (!tv) return kAudioHardwareBadObjectError;
+      switch (a->mSelector) {
+        case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioBooleanControlClassID);
+        case kAudioObjectPropertyClass: PUT(AudioClassID, kAudioJackControlClassID);
+        case kAudioObjectPropertyOwner: PUT(AudioObjectID, kObjDevice);
+        case kAudioObjectPropertyOwnedObjects: return put_array(stream, 0, sizeof(AudioObjectID), inSize, outSize, out);
+        case kAudioControlPropertyScope: PUT(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput);
+        case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain);
+        case kAudioBooleanControlPropertyValue: PUT(UInt32, 1);
+      }
+      break;
     case kObjSource:
       switch (a->mSelector) {
         case kAudioObjectPropertyBaseClass: PUT(AudioClassID, kAudioSelectorControlClassID);
@@ -503,7 +533,12 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
         case kAudioObjectPropertyManufacturer: PUT(CFStringRef, CFSTR("iDroid"));
         case kAudioDevicePropertyDeviceUID: PUT(CFStringRef, uid);
         case kAudioDevicePropertyModelUID: PUT(CFStringRef, CFSTR("iDroidAudio"));
+#if IDROID_AUDIO_MAC
         case kAudioDevicePropertyTransportType: PUT(UInt32, kAudioDeviceTransportTypeBuiltIn);
+#else
+        case kAudioDevicePropertyTransportType:
+          PUT(UInt32, tv && index == kSpeaker ? kAudioDeviceTransportTypeHDMI : kAudioDeviceTransportTypeBuiltIn);
+#endif
         case kAudioDevicePropertyRelatedDevices: return put_array(device, 1, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioDevicePropertyClockDomain: PUT(UInt32, 0);
         case kAudioDevicePropertyDeviceIsAlive: PUT(UInt32, 1);
@@ -542,13 +577,17 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
             static const AudioObjectID children[] = {kObjMic, kObjSource};
             return put_array(children, present ? 2 : 0, sizeof(AudioObjectID), inSize, outSize, out);
           }
+          if (tv && index == kSpeaker) {
+            static const AudioObjectID children[] = {kObjStream, kObjJack};
+            return put_array(children, present ? 2 : 0, sizeof(AudioObjectID), inSize, outSize, out);
+          }
           if (object == kObjDevice) {  // output, then the telemetry input
             static const AudioObjectID both[2] = {kObjStream, kObjTelemetry};
             return put_array(both, 2, sizeof(AudioObjectID), inSize, outSize, out);
           }
           // fall through
         case kAudioDevicePropertyStreams:
-          if (object == kObjDevice) {
+          if (object == kObjDevice && !tv) {
             static const AudioObjectID both[2] = {kObjStream, kObjTelemetry};
             if (a->mScope == kAudioObjectPropertyScopeGlobal)
               return put_array(both, 2, sizeof(AudioObjectID), inSize, outSize, out);
@@ -557,6 +596,10 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           }
           return put_array(stream, present, sizeof(AudioObjectID), inSize, outSize, out);
         case kAudioObjectPropertyControlList: {
+          if (tv && index == kSpeaker) {
+            static const AudioObjectID jack = kObjJack;
+            return put_array(&jack, present, sizeof(AudioObjectID), inSize, outSize, out);
+          }
           static const AudioObjectID source = kObjSource;
           return put_array(&source, input && present, sizeof(AudioObjectID), inSize, outSize, out);
         }
@@ -635,7 +678,8 @@ static OSStatus property(AudioObjectID object, const AudioObjectPropertyAddress*
           PUT(UInt32, kAudioStreamTerminalTypeSpeaker);
 #else
           PUT(UInt32, input ? kAudioStreamTerminalTypeMicrophone :
-                      index == kActuator || telemetry ? kAudioStreamTerminalTypeUnknown : kAudioStreamTerminalTypeSpeaker);
+                      index == kActuator || telemetry ? kAudioStreamTerminalTypeUnknown :
+                      tv ? kAudioStreamTerminalTypeHDMI : kAudioStreamTerminalTypeSpeaker);
 #endif
         case kAudioStreamPropertyStartingChannel: PUT(UInt32, 1);
         case kAudioStreamPropertyLatency: PUT(UInt32, 0);
@@ -721,6 +765,7 @@ static bool settable(AudioObjectID object, AudioObjectPropertySelector selector)
   if (object == kObjMute) return selector == kAudioBooleanControlPropertyValue;
 #else
   if ((object == kObjInput || object == kObjMic) && !mic_available()) return false;
+  if (is_apple_tv() && (object == kObjActuator || object == kObjActuatorStream)) return false;
   if (object == kObjDevice || object == kObjActuator || object == kObjInput)
     return selector == kAudioDevicePropertyNominalSampleRate;
   if (object == kObjStream || object == kObjActuatorStream || object == kObjMic || object == kObjTelemetry)
@@ -885,27 +930,41 @@ static OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInH
   gHostTicksPerFrame = (1e9 / kSampleRate) * tb.denom / tb.numer;
   signal(SIGPIPE, SIG_IGN);
   gSpeaker = open("/dev/idroid-audio", O_WRONLY | O_CLOEXEC);
-  const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, 16};
-  if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
-  gVolumeDev = open("/dev/idroid-volume", O_RDWR | O_CLOEXEC);
-  if (gVolumeDev >= 0) {
-    int one = 1;
-    setsockopt(gVolumeDev, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);  // a host that went: EPIPE
-  }
-  if (gVolumeDev >= 0) {
-#if !IDROID_AUDIO_MAC
-    gVolume = system_volume();
-    if (gVolume >= 0) volume_report(gVolume);  // what iOS has now, before the first change
+  // IDAU sample width identifies the wire encoding: 16 = signed PCM, 32 = IEEE float.
+#if IDROID_AUDIO_MAC
+  const UInt32 bits = 16;
+#else
+  const UInt32 bits = gSpeakerFormat.mBitsPerChannel;
 #endif
-    pthread_t t;
-    if (pthread_create(&t, NULL, volume_reader, NULL) == 0) pthread_detach(t);
+  const UInt32 format[4] = {0x55414449 /* 'IDAU' */, (UInt32)kSampleRate, kChannels, bits};
+  if (gSpeaker >= 0) write(gSpeaker, format, sizeof format);
+#if IDROID_AUDIO_MAC
+  const bool use_volume_link = true;
+#else
+  const bool use_volume_link = !is_apple_tv();
+#endif
+  if (use_volume_link) {
+    gVolumeDev = open("/dev/idroid-volume", O_RDWR | O_CLOEXEC);
+    if (gVolumeDev >= 0) {
+      int one = 1;
+      setsockopt(gVolumeDev, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);  // a host that went: EPIPE
+    }
+    if (gVolumeDev >= 0) {
+#if !IDROID_AUDIO_MAC
+      gVolume = system_volume();
+      if (gVolume >= 0) volume_report(gVolume);  // what iOS has now, before the first change
+#endif
+      pthread_t t;
+      if (pthread_create(&t, NULL, volume_reader, NULL) == 0) pthread_detach(t);
+    }
   }
 #if IDROID_AUDIO_MAC
   os_log(gLog, "device '%{public}@', %.0f Hz, %d channels, 16-bit: %{public}s", kDeviceUID, kSampleRate, kChannels,
          gSpeaker >= 0 ? "ready" : "no /dev/idroid-audio, the sound goes nowhere");
 #else
-  os_log(gLog, "device '%{public}@', %.0f Hz, %u channels (-> %d ch out), 16-bit: %{public}s", kDeviceUID, kSampleRate,
-         gSpeakerChannels, kChannels, gSpeaker >= 0 ? "ready" : "no /dev/idroid-audio, the sound goes nowhere");
+  os_log(gLog, "device '%{public}@', %.0f Hz, %u channels (-> %d ch out), %u-bit: %{public}s",
+         is_apple_tv() ? kHDMIUID : kDeviceUID, kSampleRate,
+         gSpeakerChannels, kChannels, bits, gSpeaker >= 0 ? "ready" : "no /dev/idroid-audio, the sound goes nowhere");
 #endif
   return kAudioHardwareNoError;
 }
@@ -939,7 +998,8 @@ static int device_index(AudioObjectID device) {
   return device == kObjDevice ? kSpeaker : -1;
 #else
   if (device == kObjInput) return mic_available() ? kInput : -1;
-  return device == kObjDevice ? kSpeaker : device == kObjActuator ? kActuator : -1;
+  if (device == kObjActuator) return is_apple_tv() ? -1 : kActuator;
+  return device == kObjDevice ? kSpeaker : -1;
 #endif
 }
 
@@ -952,7 +1012,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef driver, AudioObjectID device,
     gAnchorHostTime[i] = mach_absolute_time();
 #if !IDROID_AUDIO_MAC
     if (i == kInput) {
-      // 清掉上次停止录音时仍在队列中的帧，限制每次启动的清理量。
+      // Bound the work spent draining stale audio from the previous recording.
       char stale[4096];
       for (int j = 0; j < 16 && read(gMic, stale, sizeof stale) > 0; ++j) {}
     }
@@ -1003,7 +1063,7 @@ static OSStatus WillDoIOOperation(AudioServerPlugInDriverRef driver, AudioObject
   *outWillDo = operation == kAudioServerPlugInIOOperationWriteMix;
 #if !IDROID_AUDIO_MAC
   if (device == kObjInput) *outWillDo = mic_available() && operation == kAudioServerPlugInIOOperationReadInput;
-  if (device == kObjDevice && operation == kAudioServerPlugInIOOperationReadInput) *outWillDo = true;  // telemetry
+  if (device == kObjDevice && !is_apple_tv() && operation == kAudioServerPlugInIOOperationReadInput) *outWillDo = true;  // telemetry
 #endif
   *outWillDoInPlace = true;
   return kAudioHardwareNoError;
@@ -1032,7 +1092,7 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   }
   if (operation == kAudioServerPlugInIOOperationReadInput && device == kObjInput && stream == kObjMic) {
     if (!mainBuffer || frames == 0) return kAudioHardwareNoError;
-    // 实时线程不等待宿主，缺失的帧补静音。
+    // Never wait for the host on the real-time thread. Missing frames stay silent.
     size_t size = (size_t)frames * kStereoFormat.mBytesPerFrame;
     memset(mainBuffer, 0, size);
     if (mic_available()) {
@@ -1075,30 +1135,29 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef driver, AudioObjectID d
   }
 #else
   if (!mainBuffer || frames == 0) return kAudioHardwareNoError;
-  // The float mix to 16-bit stereo for /dev/idroid-audio. Four channels (an iPad's speaker
-  // graph) are summed in pairs: on 2-speaker iPads (e.g. iPad mini 6) the graph writes
-  // stereo to channels 0/1 and zeros to 2/3, and 4-speaker iPads' woofer/tweeter pairs
-  // combine without attenuation. A write that is not taken (nobody reads fast enough) is a
-  // cycle lost: this thread does not wait.
-  const Float32* src = (const Float32*)mainBuffer;
-  const UInt32 ch = gSpeakerChannels;
-  int16_t stereo[512 * kChannels];
-  UInt32 done = 0;
-  while (done < frames) {
-    UInt32 chunk = frames - done;
-    if (chunk > 512) chunk = 512;
-    const Float32* in = src + (size_t)done * ch;
-    for (UInt32 i = 0; i < chunk; ++i) {
-      float l = in[i * ch + 0], r = in[i * ch + 1];
-      if (ch == 4) {
-        l += in[i * 4 + 2];
-        r += in[i * 4 + 3];
+  if (gSpeakerChannels == kChannels) {
+    // The mix, in the stream's format. A write that is not taken (nobody reads fast enough)
+    // is a cycle lost: this thread does not wait.
+    write(gSpeaker, mainBuffer, (size_t)frames * gSpeakerFormat.mBytesPerFrame);
+  } else {
+    // Downmix 4-channel speaker DSP output to 2-channel stereo for /dev/idroid-audio.
+    // On 2-speaker iPads (e.g. iPad mini 6) the DSP graph writes stereo to channels 0/1
+    // and zeros to 2/3; summing pairs with saturation preserves full amplitude there and
+    // combines woofer/tweeter pairs on 4-speaker iPads without attenuation.
+    const int16_t* src = (const int16_t*)mainBuffer;
+    int16_t stereo[512 * kChannels];
+    UInt32 done = 0;
+    while (done < frames) {
+      UInt32 chunk = frames - done;
+      if (chunk > 512) chunk = 512;
+      const int16_t* in = src + (size_t)done * gSpeakerChannels;
+      for (UInt32 i = 0; i < chunk; ++i) {
+        stereo[i * 2 + 0] = clamp_s16((int32_t)in[i * 4 + 0] + (int32_t)in[i * 4 + 2]);
+        stereo[i * 2 + 1] = clamp_s16((int32_t)in[i * 4 + 1] + (int32_t)in[i * 4 + 3]);
       }
-      stereo[i * 2 + 0] = clamp_s16((int32_t)(l * 32767.0f));
-      stereo[i * 2 + 1] = clamp_s16((int32_t)(r * 32767.0f));
+      if (write(gSpeaker, stereo, (size_t)chunk * kBytesPerFrame) < 0) break;
+      done += chunk;
     }
-    if (write(gSpeaker, stereo, (size_t)chunk * kBytesPerFrame) < 0) break;
-    done += chunk;
   }
 #endif
   return kAudioHardwareNoError;

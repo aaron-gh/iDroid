@@ -20,9 +20,12 @@
 #include <cerrno>
 #include <climits>
 #include <cstring>
+#include <span>
 
 #include "darwin.h"
+#include "pthread_cancel.h"
 #include "shm.h"
+#include "signals.h"
 #include "gen/trap_names.inc"
 
 namespace idroid::bsd_aio {
@@ -59,6 +62,10 @@ struct FdMeta {
 
 shm::Lock g_lock;
 Entry g_entries[kMaxEntries];
+// One past the last occupied slot. There may be holes before it; in particular,
+// a free slot does not rule out a duplicate aiocb later in the table.
+size_t g_entry_end;
+std::span<Entry> entries() { return {g_entries, g_entry_end}; }
 uint64_t g_next_gen = 1;
 std::atomic<uint32_t> g_seq{0};
 
@@ -120,14 +127,17 @@ int validate_request(const DarwinAiocb& cb, Kind kind, const Ops& ops, FdMeta* m
 int reserve_slot(uint64_t uaiocbp, int fd, const FdMeta& meta, uint64_t* gen_out) {
   shm::Hold h(g_lock);
   int free_idx = -1;
-  for (size_t i = 0; i < kMaxEntries; ++i) {
+  for (size_t i = 0; i < g_entry_end; ++i) {
     if (g_entries[i].used) {
       if (g_entries[i].uaiocbp == uaiocbp) return -1;
     } else if (free_idx < 0) {
       free_idx = static_cast<int>(i);
     }
   }
-  if (free_idx < 0) return -1;
+  if (free_idx < 0) {
+    if (g_entry_end == kMaxEntries) return -1;
+    free_idx = static_cast<int>(g_entry_end++);
+  }
   uint64_t gen = g_next_gen++;
   g_entries[free_idx] = {true, false, fd, d::EINPROGRESS_, -1, uaiocbp, gen, meta.dev, meta.ino};
   *gen_out = gen;
@@ -156,7 +166,7 @@ void wait_prior_ops(int fd, const FdMeta& meta, uint64_t my_gen) {
     bool has_prior = false;
     {
       shm::Hold h(g_lock);
-      for (const auto& e : g_entries) {
+      for (const auto& e : entries()) {
         if (!e.used || e.done || e.gen >= my_gen) continue;
         if (e.fd == fd || (meta.ino != 0 && e.ino == meta.ino && e.dev == meta.dev)) {
           has_prior = true;
@@ -260,7 +270,7 @@ Sys do_aio_fsync(int op, uint64_t uaiocbp, const Ops& ops) {
 Sys do_aio_error(uint64_t uaiocbp) {
   if (!uaiocbp) return Sys::fail(d::EINVAL_);
   shm::Hold h(g_lock);
-  for (const auto& e : g_entries) {
+  for (const auto& e : entries()) {
     if (e.used && e.uaiocbp == uaiocbp) {
       return Sys::ok(static_cast<uint64_t>(e.done ? e.err : d::EINPROGRESS_));
     }
@@ -271,11 +281,12 @@ Sys do_aio_error(uint64_t uaiocbp) {
 Sys do_aio_return(uint64_t uaiocbp) {
   if (!uaiocbp) return Sys::fail(d::EINVAL_);
   shm::Hold h(g_lock);
-  for (auto& e : g_entries) {
+  for (auto& e : entries()) {
     if (e.used && e.uaiocbp == uaiocbp) {
       if (!e.done) return Sys::fail(d::EINPROGRESS_);
       int64_t ret = e.ret;
       e.used = false;
+      while (g_entry_end && !g_entries[g_entry_end - 1].used) --g_entry_end;
       return Sys::ok(static_cast<uint64_t>(ret));
     }
   }
@@ -290,7 +301,7 @@ Sys do_aio_cancel(int fd, uint64_t uaiocbp, const Ops& ops) {
     if (cb.fildes != fd) return Sys::fail(d::EBADF_);
   }
   shm::Hold h(g_lock);
-  for (const auto& e : g_entries) {
+  for (const auto& e : entries()) {
     if (!e.used || e.fd != fd) continue;
     if (uaiocbp && e.uaiocbp != uaiocbp) continue;
     if (!e.done) return Sys::ok(kAioNotCanceled);
@@ -298,7 +309,8 @@ Sys do_aio_cancel(int fd, uint64_t uaiocbp, const Ops& ops) {
   return Sys::ok(kAioAllDone);
 }
 
-Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Ops& ops) {
+Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Ops& ops,
+                   ThreadHost* cancel_th) {
   if (nent < 1 || static_cast<size_t>(nent) > kMaxEntries) return Sys::fail(d::EINVAL_);
   bool has_timeout = timeout_addr != 0;
   int64_t deadline = 0;
@@ -320,21 +332,14 @@ Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Op
 
   while (true) {
     uint32_t seq;
-    bool any_work = false;
     bool any_pending = false;
     {
       shm::Hold h(g_lock);
-      for (const auto& e : g_entries) {
-        if (e.used) {
-          any_work = true;
-          break;
-        }
-      }
-      if (!any_work) return Sys::fail(d::EINVAL_);
+      if (!g_entry_end) return Sys::fail(d::EINVAL_);
       for (int i = 0; i < nent; ++i) {
         uint64_t p = ptrs[i];
         if (!p) continue;
-        for (const auto& e : g_entries) {
+        for (const auto& e : entries()) {
           if (e.used && e.uaiocbp == p) {
             if (e.done) return Sys::ok(0);
             any_pending = true;
@@ -353,16 +358,25 @@ Sys do_aio_suspend(uint64_t list_addr, int nent, uint64_t timeout_addr, const Op
       return Sys::fail(d::EINVAL_);
     }
 
+    if (cancel_th) {
+      __atomic_store_n(&cancel_th->location_wait, &g_seq, __ATOMIC_SEQ_CST);
+      if (pthread_cancel::should_cancel_active(&cancel_th->cancel_flags)) {
+        __atomic_store_n(&cancel_th->location_wait, nullptr, __ATOMIC_RELEASE);
+        return Sys::fail(d::EINTR_);
+      }
+    }
     bool interrupted = false;
     bool woke = shm::wait(&g_seq, seq, left, &interrupted);
-    if (interrupted) return Sys::fail(d::EINTR_);
+    if (cancel_th) __atomic_store_n(&cancel_th->location_wait, nullptr, __ATOMIC_RELEASE);
+    if (interrupted || (cancel_th && pthread_cancel::should_cancel_active(&cancel_th->cancel_flags)))
+      return Sys::fail(d::EINTR_);
     if (!woke && has_timeout) {
       // Re-check once in case a matching op completed as the timeout expired.
       shm::Hold h(g_lock);
       for (int i = 0; i < nent; ++i) {
         uint64_t p = ptrs[i];
         if (!p) continue;
-        for (const auto& e : g_entries) {
+        for (const auto& e : entries()) {
           if (e.used && e.uaiocbp == p && e.done) return Sys::ok(0);
         }
       }
@@ -448,7 +462,7 @@ Sys do_lio_listio(int mode, uint64_t list_addr, int nent, uint64_t sig_addr, con
 
 }  // namespace
 
-bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
+bool call(int num, const uint64_t* a, Sys* out, const Ops& ops, ThreadHost* th) {
   switch (num) {
     case B_aio_fsync:
       *out = do_aio_fsync(static_cast<int>(a[0]), a[1], ops);
@@ -458,7 +472,8 @@ bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
       return true;
     case B_aio_suspend:
     case B_aio_suspend_nocancel:
-      *out = do_aio_suspend(a[0], static_cast<int>(a[1]), a[2], ops);
+      *out = do_aio_suspend(a[0], static_cast<int>(a[1]), a[2], ops,
+                            num == B_aio_suspend ? th : nullptr);
       return true;
     case B_aio_cancel:
       *out = do_aio_cancel(static_cast<int>(a[0]), a[1], ops);
@@ -483,6 +498,7 @@ bool call(int num, const uint64_t* a, Sys* out, const Ops& ops) {
 void reset() {
   g_lock.s_.store(0, std::memory_order_relaxed);
   memset(g_entries, 0, sizeof g_entries);
+  g_entry_end = 0;
   g_next_gen = 1;
   g_seq.fetch_add(1, std::memory_order_relaxed);
 }

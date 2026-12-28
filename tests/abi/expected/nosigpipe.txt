@@ -1,0 +1,30 @@
+named, default: 0
+named, set: 0
+named, alias: 1
+named, other end: 0
+named, F_SETFL: 0
+named, after F_SETFL: 1
+named, write: 1
+named, read: 1 byte 7
+named, write, no reader: -1 errno 32
+named, opened again: 0
+named, clear: 0
+named, write after clear: signal 13
+live writev: 4096
+external signal: 1
+live pipe: exit 0
+write reader got data: 1
+writev reader got data: 1
+reader shutdown: exit 0
+concurrent flags: exit 0
+default: 0
+set: 0
+alias: 1
+other end: 0
+after F_SETFL: 1
+write: -1 errno 32
+writev: -1 errno 32
+clear: 0
+after clear: 0
+write after clear: signal 13
+end: reached

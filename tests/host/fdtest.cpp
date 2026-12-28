@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Host test of getdirentries64 (kernel/bsd_fd.cpp): the entries come back as Darwin's
-// struct dirent (64-bit inode), and basep is the offset the block starts at. XNU's
+// Host tests of the Safari download handoff, and of getdirentries64 and the room
+// F_PREALLOCATE reserves (kernel/bsd_fd.cpp).
+// The entries come back as Darwin's struct dirent (64-bit inode), and basep is
+// the offset the block starts at. XNU's
 // getdirentries_common returns loff, the offset before the read
 // (getdirentries(2): "the position of the block read"), and libc fixes its telldir
 // cookies up from it (_fixtelldir); returning the offset after the read instead made a
@@ -19,6 +21,7 @@
 
 #include "../../kernel/bsd_fd.h"
 #include "../../kernel/darwin.h"
+#include "../../kernel/download.h"
 
 namespace idroid {
 uint32_t g_log_mask = 0;
@@ -76,6 +79,89 @@ static int64_t getdents(int fd, uint8_t* buf, size_t cap, int64_t* base, int* er
   *base = -1;
   *err = 0;
   return bsd_fd::getdirentries64(fd, buf, cap, base, err);
+}
+
+// Reproduce the handoff without depending on which process runs first.
+static void download_snapshot(const char* root) {
+  const char* web = "/com.apple.WebKit.Networking";
+  const char* importer = "/com.apple.DocumentManagerCore.Downloads";
+  const char* src = "/Library/Safari/Downloads/id/file";
+  int flags = O_WRONLY | O_CREAT | O_EXCL;
+  check(download::writer(web, src, flags) && download::importing(importer, src), "Safari handoff");
+  check(!download::writer(web, src, O_WRONLY) && !download::writer(importer, src, flags) &&
+        !download::writer(web, "/Downloads/file", flags) &&
+        !download::importing(web, src) && !download::importing(importer, "/Downloads/file"),
+        "ordinary opens and clones stay independent");
+
+  char file[600];
+  snprintf(file, sizeof file, "%s/staging", root);
+  int out = open(file, flags, 0600);
+  int in = open(file, O_RDONLY);
+  check(flock(in, LOCK_SH | LOCK_NB) == 0 && download::lock_writer(out, file) == EWOULDBLOCK,
+        "writer reports lock contention");
+  int retry = open(file, flags, 0600);
+  check(retry >= 0, "exclusive creation can retry after a failed lock");
+  check(download::lock_writer(out, file) == EWOULDBLOCK && access(file, F_OK) == 0,
+        "a replacement at the staging name survives cleanup");
+  close(out);
+  close(in);
+  out = retry;
+  in = open(file, O_RDONLY);
+  check(download::lock_writer(out, file) == 0, "lock the new staging file");
+  unlink(file);
+  struct stat st{};
+  check(write(out, "a", 1) == 1 &&
+        fstat(in, &st) == 0 && st.st_size == 1, "first block in staging");
+  int tail = dup(out);
+  close(out);
+  check(download::snapshot(in, st) == ETIMEDOUT, "no snapshot while a writer is still open");
+  check(write(tail, "b", 1) == 1, "append last block");
+  close(tail);
+  check(download::snapshot(in, st) == 0 && st.st_size == 2, "snapshot includes last block after close");
+  close(in);
+}
+
+// Reserves `length` for fd: true when that worked, was told in whole blocks, and left the length alone.
+static bool reserves(int fd, int64_t length) {
+  struct stat before{}, after{};
+  int64_t got = -1;
+  return !fstat(fd, &before) && !bsd_fd::reserve(fd, length, &got) && !fstat(fd, &after) && got >= length &&
+         got % 512 == 0 && after.st_size == before.st_size;
+}
+
+static void reserved_room(const char* root) {
+  char file[600];
+  snprintf(file, sizeof file, "%s/reserved", root);
+  constexpr int64_t kRoom = 1024 * 1024;
+  int fd = open(file, O_CREAT | O_RDWR | O_TRUNC, 0600);
+  auto bytes = [&] {
+    struct stat st{};
+    return fstat(fd, &st) ? int64_t{-1} : static_cast<int64_t>(st.st_blocks) * 512;
+  };
+  check(fd >= 0 && pwrite(fd, "hello", 5, 0) == 5 && reserves(fd, kRoom) && bytes() > kRoom, "reserve: behind a few bytes");
+  const int64_t once = bytes();
+  check(reserves(fd, kRoom) && bytes() == once, "reserve: the same room once more");
+  char back[5];
+  check(pwrite(fd, "world", 5, kRoom) == 5 && pread(fd, back, 5, 0) == 5 && !memcmp(back, "hello", 5) &&
+            pread(fd, back, 5, kRoom) == 5 && !memcmp(back, "world", 5) && bytes() == once,
+        "reserve: the file grows into its room");
+  check(reserves(fd, kRoom) && bytes() >= 2 * kRoom, "reserve: new room for the file as it is now");
+  // Emptied, by whatever call, a file has no room, and asks for no more than it is asked for.
+  check(ftruncate(fd, 0) == 0 && reserves(fd, 4096) && bytes() < kRoom, "reserve: a file cut since");
+  check(ftruncate(fd, 64 * kRoom) == 0 && reserves(fd, kRoom) && bytes() >= kRoom && bytes() < 2 * kRoom, "reserve: behind a hole");
+  // What does not fit is not begun.
+  const int64_t had = bytes();
+  int64_t got = -1;
+  check(bsd_fd::reserve(fd, int64_t{1} << 60, &got) == darwin::ENOSPC_ && got == 0 && bytes() == had,
+        "reserve: more than the volume has is refused, and nothing taken");
+  check(bsd_fd::reserve(fd, INT64_MAX, &got) == darwin::ENOSPC_ && got == 0, "reserve: as much as can be said");
+  check(bsd_fd::reserve(fd, 0, &got) == 0 && got == 0, "reserve: nothing");
+  check(bsd_fd::reserve(fd, -1, &got) == darwin::EINVAL_ && got == 0, "reserve: less than nothing");
+  close(fd);
+  fd = open(file, O_RDONLY);
+  check(bsd_fd::reserve(fd, 4096, &got) != 0 && got == 0, "reserve: nothing is told of what the host refuses");
+  close(fd);
+  unlink(file);
 }
 
 int main() {
@@ -209,6 +295,79 @@ int main() {
   check(bad == -1 && e == darwin::EBADF_, "a bad descriptor is EBADF");
   check(badbase == -1, "basep is not written on error");
 
+  // A caller buffer smaller than the next Darwin dirent (for example cap=24 when the next
+  // 4-char filename fits in a 24-byte Linux dirent64 but needs a 32-byte Darwin dirent)
+  // must return EINVAL without losing the directory position, rather than fake EOF (0).
+  {
+    char short_dir[512];
+    snprintf(short_dir, sizeof short_dir, "%s/shortbuf.XXXXXX", tmp);
+    if (!mkdtemp(short_dir)) {
+      perror("mkdtemp short_dir");
+      return 2;
+    }
+    char dp[600];
+    snprintf(dp, sizeof dp, "%s/dddd", short_dir);
+    int f = open(dp, O_CREAT | O_WRONLY, 0644);
+    if (f < 0) {
+      perror("open dddd");
+      return 2;
+    }
+    close(f);
+    int dfd = open(short_dir, O_RDONLY | O_DIRECTORY);
+    if (dfd < 0) {
+      perror("open short_dir");
+      return 2;
+    }
+    uint8_t tiny[24] = {};
+    int64_t tb = -1;
+    int te = 0;
+    int64_t tn = 0;
+    off_t before_fail = 0;
+    for (int step = 0; step < 16; ++step) {
+      before_fail = lseek(dfd, 0, SEEK_CUR);
+      tn = getdents(dfd, tiny, sizeof tiny, &tb, &te);
+      if (tn <= 0) break;
+    }
+    check(tn == -1 && te == darwin::EINVAL_ && tb == -1,
+          "buffer smaller than next Darwin dirent returns EINVAL instead of EOF");
+    check(lseek(dfd, 0, SEEK_CUR) == before_fail,
+          "failing short-buffer getdirentries64 preserves directory offset");
+    bool saw_dddd = false;
+    while (true) {
+      int64_t rb = -1;
+      int re = 0;
+      int64_t rn = getdents(dfd, buf, sizeof buf, &rb, &re);
+      check(rn >= 0 && re == 0, "subsequent full-buffer read after EINVAL succeeds");
+      if (rn <= 0) break;
+      for (int64_t k = 0; k < rn;) {
+        Entry en = entry(buf + k);
+        if (!strcmp(en.name, "dddd")) saw_dddd = true;
+        k += en.reclen;
+      }
+    }
+    check(saw_dddd, "entry skipped by short buffer is still read afterwards");
+
+    // Trailing alignment padding bytes after NUL in every Darwin dirent are zeroed.
+    check(lseek(dfd, 0, SEEK_SET) == 0, "rewind short_dir");
+    memset(buf, 0xaa, sizeof buf);
+    int64_t pb = -1;
+    int pe = 0;
+    int64_t pn = getdents(dfd, buf, sizeof buf, &pb, &pe);
+    bool pad_zero = pn > 0 && pe == 0;
+    for (int64_t k = 0; k < pn && pad_zero;) {
+      Entry en = entry(buf + k);
+      for (uint16_t z = static_cast<uint16_t>(21 + en.namlen + 1); z < en.reclen; ++z) {
+        if (buf[k + z] != 0) pad_zero = false;
+      }
+      k += en.reclen;
+    }
+    check(pad_zero, "trailing alignment padding bytes in packed dirents are zeroed");
+
+    close(dfd);
+    unlink(dp);
+    rmdir(short_dir);
+  }
+
   // Clean up.
   close(fd);
   for (const char* name : names) {
@@ -216,6 +375,8 @@ int main() {
     snprintf(p, sizeof p, "%s/%s", root, name);
     unlink(p);
   }
+  download_snapshot(root);
+  reserved_room(root);
   rmdir(root);
 
   if (failures) {

@@ -5,7 +5,8 @@
 # front, waits until the Home Screen has drawn, wakes the panel and unlocks.
 #   IDROID_TARGET=shell (default)  scripts/boot-gpu.sh boots, which takes the options
 #   IDROID_TARGET=app              the app boots its own system anew: the options are in its
-#                                  files/ikernel.args for this one boot
+#                                  files/ikernel.args for this one boot, with the panel link
+#                                  on TCP too (--panel-port 27042), which scripts/panel.sh needs
 # The system is busy for some minutes after that (cpu.sh shows when it is quiet): rates
 # measured before are low.
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -20,13 +21,30 @@ if ! adb shell 'dumpsys activity activities | grep -a topResumedActivity' | grep
 fi
 if [ "${IDROID_TARGET:-shell}" = app ]; then
   dkill
-  dsh "cd $D && { [ ! -e ikernel.args ] || mv ikernel.args ikernel.args.kept; } && printf '%s\n' --log frames $* > ikernel.args && rm -f ikernel.log"
+  dsh "cd $D && { [ ! -e ikernel.args ] || mv ikernel.args ikernel.args.kept; } && printf '%s\n' --log frames --panel-port 27042 $* > ikernel.args && rm -f ikernel.log"
 else
-  timeout 170 bash "$S/boot-gpu.sh" --log frames "$@" 2>&1 | tail -1
+  # A failed boot can leave frame records from the previous run behind.
+  (set -o pipefail; timeout 170 bash "$S/boot-gpu.sh" --log frames "$@" 2>&1 | tail -1) || exit $?
 fi
 adb shell 'am start -n dev.idroid.panel/.MainActivity >/dev/null 2>&1'
-dsh "i=0; while [ \$i -lt 45 ]; do sleep 2; i=\$((i+1)); n=\$(grep -a -c 'frames:' $IOS_LOG 2>/dev/null); [ \"\${n:-0}\" -ge 8 ] && break; done; sleep 16; echo waited \$i"
+dsh "
+  i=0
+  while [ \$i -lt 45 ]; do
+    sleep 2 || exit \$?
+    i=\$((i+1))
+    n=\$(grep -a -c 'frames:' $IOS_LOG 2>/dev/null)
+    if [ \"\${n:-0}\" -ge 8 ]; then
+      sleep 16 || exit \$?
+      echo waited \$i
+      exit 0
+    fi
+  done
+  echo 'boot-wait.sh: timed out waiting for 8 frame records' >&2
+  exit 1
+"
+poll_status=$?
 if [ "${IDROID_TARGET:-shell}" = app ]; then
   dsh "cd $D && rm -f ikernel.args; [ ! -e ikernel.args.kept ] || mv ikernel.args.kept ikernel.args"
 fi
+[ "$poll_status" -eq 0 ] || exit "$poll_status"
 bash "$S/panel.sh" wake sleep 1 swipe 0.5 0.995 0.5 0.35 0.2 sleep 2.5 key home sleep 1.5 > /dev/null 2>&1

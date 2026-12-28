@@ -2,10 +2,12 @@
 
 // Loopback needs no external network. Pass a port to also fetch a local HTTP test page.
 #include <arpa/inet.h>
+#include <dispatch/dispatch.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
 #include <mach/mach.h>
+#include <Network/Network.h>
 #include <sys/fileport.h>
 #include <net/if.h>
 #include <netinet/tcp.h>
@@ -101,6 +103,11 @@ static int interfaces(void) {
 static int routing_socket(void) {
   int orig = socket(PF_ROUTE, SOCK_RAW, 0);
   if (orig < 0) { perror("PF_ROUTE"); return 1; }
+  int type = -1;
+  socklen_t type_len = sizeof type;
+  int bad = getsockopt(orig, SOL_SOCKET, SO_TYPE, &type, &type_len) != 0 ||
+            type_len != sizeof type || type != SOCK_RAW;
+  if (bad) printf("routing socket SO_TYPE: %d\n", type);
   // Reuse a closed kqueue's number. Fork must not close the replacement.
   int fd = kqueue();
   if (fd < 0 || close(fd) || dup2(orig, fd) != fd) { close(orig); return 1; }
@@ -112,9 +119,9 @@ static int routing_socket(void) {
   if (!child) _exit(write(fd, query, sizeof query) == sizeof query ? 0 : 1);
   int status = 0;
   struct pollfd ready = {.fd = fd, .events = POLLIN};
-  int bad = waitpid(child, &status, 0) != child || status || poll(&ready, 1, 3000) != 1 ||
-            read(fd, query, sizeof query) != sizeof query || !(query[8] & 0x40) ||
-            memcmp(query + 16, &child, sizeof child);
+  bad |= waitpid(child, &status, 0) != child || status || poll(&ready, 1, 3000) != 1 ||
+         read(fd, query, sizeof query) != sizeof query || !(query[8] & 0x40) ||
+         memcmp(query + 16, &child, sizeof child);
   // A full acknowledgement queue must fail instead of silently dropping a reply.
   int i = 0;
   while (i < 8192 && write(fd, query, sizeof query) == sizeof query) ++i;
@@ -162,16 +169,83 @@ static int refused(void) {
 }
 
 static int datagram(struct sockaddr* addr);
+static int socket_pair_type(int expected) {
+  int pair[2];
+  if (socketpair(AF_UNIX, expected, 0, pair) != 0) { perror("socketpair"); return 1; }
+  int type = -1;
+  socklen_t len = sizeof type;
+  int bad = getsockopt(pair[0], SOL_SOCKET, SO_TYPE, &type, &len) != 0 ||
+            len != sizeof type || type != expected;
+  close(pair[0]);
+  close(pair[1]);
+  printf("socketpair type %d: %s (type %d)\n", expected, bad ? "failed" : "ok", type);
+  return bad;
+}
+
+// QUIC finds the path MTU by what IP_DONTFRAG refuses: a datagram that would be fragmented is
+// EMSGSIZE. 65500 bytes are over the loopback's MTU with IPv6's headers only, whose datagrams may
+// be larger than 65535 bytes; without the option they are sent.
+static int dontfrag(void) {
+  static char data[65500];
+  struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
+  int bad = 0;
+  for (int six = 0; six < 2; six++) {
+    struct sockaddr* to = six ? (struct sockaddr*)&v6 : (struct sockaddr*)&v4;
+    int level = six ? IPPROTO_IPV6 : IPPROTO_IP, name = six ? 62 : 28;  // IPV6_DONTFRAG, IP_DONTFRAG
+    int on = 1, got = 0, size = 1 << 20;
+    socklen_t len = sizeof got;
+    int server = socket(to->sa_family, SOCK_DGRAM, 0), fd = socket(to->sa_family, SOCK_DGRAM, 0);
+    socklen_t n = to->sa_len;
+    int failed = server < 0 || fd < 0 || bind(server, to, n) || getsockname(server, to, &n) ||
+                 setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, sizeof size) ||
+                 sendto(fd, data, sizeof data, 0, to, n) != sizeof data ||
+                 setsockopt(fd, level, name, &on, sizeof on) || getsockopt(fd, level, name, &got, &len) ||
+                 got != 1 ||
+                 (six && (sendto(fd, data, sizeof data, 0, to, n) != -1 || errno != EMSGSIZE)) ||
+                 sendto(fd, data, 1200, 0, to, n) != 1200;
+    printf("IPv%d don't fragment: %s\n", six ? 6 : 4, failed ? "failed" : "ok");
+    bad |= failed;
+    if (server >= 0) close(server);
+    if (fd >= 0) close(fd);
+  }
+  return bad;
+}
+
+static int path_dns(void) {
+  dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+  nw_path_monitor_t monitor = nw_path_monitor_create();
+  if (!monitor) return 1;
+  __block int status = -1, has_ipv4 = -1, has_dns = -1;
+  nw_path_monitor_set_queue(monitor, dispatch_get_global_queue(0, 0));
+  nw_path_monitor_set_update_handler(monitor, ^(nw_path_t path) {
+    if (status >= 0) return;
+    status = (int)nw_path_get_status(path);
+    has_ipv4 = nw_path_has_ipv4(path) ? 1 : 0;
+    has_dns = nw_path_has_dns(path) ? 1 : 0;
+    dispatch_semaphore_signal(sem);
+  });
+  nw_path_monitor_start(monitor);
+  long timed_out = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+  nw_path_monitor_cancel(monitor);
+  int satisfied = status == nw_path_status_satisfied;
+  int bad = timed_out != 0 || status < 0 || has_ipv4 != satisfied || has_dns != satisfied;
+  printf("nw_path: status=%d has_ipv4=%d has_dns=%d (%s)\n", status, has_ipv4, has_dns, bad ? "failed" : "ok");
+  return bad;
+}
 static int sockopts_and_close_reuse(void);
 static int listener(void);
 static int through_dup(int edge);
+static int evfilt_sock_through_dup(void);
 static int http(int port);
 
 int main(int argc, char** argv) {
   struct sockaddr_in v4 = {.sin_len = sizeof v4, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
   struct sockaddr_in6 v6 = {.sin6_len = sizeof v6, .sin6_family = AF_INET6, .sin6_addr = IN6ADDR_LOOPBACK_INIT};
   int bad = datagram((struct sockaddr*)&v4) | datagram((struct sockaddr*)&v6) | sockopts_and_close_reuse() |
-            listener() | through_dup(0) | through_dup(1) | interfaces() | routing_socket() | refused();
+            listener() | through_dup(0) | through_dup(1) | evfilt_sock_through_dup() | interfaces() |
+            path_dns() | routing_socket() | refused() | socket_pair_type(SOCK_STREAM) |
+            socket_pair_type(SOCK_DGRAM) | dontfrag();
   if (argc == 2) bad |= http(atoi(argv[1]));
   puts(bad ? "FAILED" : "done");
   return bad;
@@ -191,10 +265,15 @@ static int sockopts_and_close_reuse(void) {
   // (Linux keeps the timeout in ticks, rounded up: 252 ms at 250 Hz.)
   if (getsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &got, &len) != 0 || len != sizeof got ||
       got.tv_sec != 1 || got.tv_usec < 250000 || got.tv_usec >= 260000) return 1;
-  int nosig = 0;
+  int nosig = -1;
   len = sizeof nosig;
+  if (getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != 0) return 1;
+  nosig = 1;
   if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0 ||
       getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != 1) return 1;
+  nosig = 0;
+  if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof nosig) != 0 ||
+      getsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosig, &len) != 0 || nosig != 0) return 1;
   // Darwin SO_LINGER uses 1/100 s ticks; SO_LINGER_SEC uses seconds directly.
   struct linger lg = {.l_onoff = 1, .l_linger = 200};
   if (setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg) != 0) return 1;
@@ -352,6 +431,111 @@ out:
   return bad;
 }
 
+// EVFILT_SOCK must stay armed across dup / F_DUPFD_CLOEXEC after connect() (including
+// descriptors >= 1024 and non-TCP Unix socketpairs), while listening sockets, unconnected
+// PF_SYSTEM control sockets, and unconnected streams reusing a released fileport
+// descriptor must stay quiet.
+static int evfilt_sock_through_dup(void) {
+  enum { sock_filter = -13, connected = 0x800, disconnected = 0x1000 };
+  struct sockaddr_in addr = {.sin_len = sizeof addr, .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+  socklen_t size = sizeof addr;
+  struct timespec none = {0, 50000000}, wait = {3, 0};
+  struct kevent64_s ev;
+  int kq = kqueue(), ls = socket(AF_INET, SOCK_STREAM, 0), ctl = socket(32 /*PF_SYSTEM*/, SOCK_DGRAM, 2 /*SYSPROTO_CONTROL*/);
+  int c = -1, c_lo = -1, c_hi = -1, s = -1, u = -1, u2 = -1, sp[2] = {-1, -1}, sp_hi = -1, bad = 1;
+  if (kq < 0 || ls < 0 || ctl < 0 || bind(ls, (struct sockaddr*)&addr, size) || listen(ls, 4) ||
+      getsockname(ls, (struct sockaddr*)&addr, &size)) {
+    perror("EVFILT_SOCK dup: setup");
+    goto out;
+  }
+  ev = (struct kevent64_s){.ident = (uint64_t)ls, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,
+                           .fflags = connected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) {
+    printf("EVFILT_SOCK dup: listening socket reported NOTE_CONNECTED\n");
+    goto out;
+  }
+  ev = (struct kevent64_s){.ident = (uint64_t)ctl, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,
+                           .fflags = connected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) {
+    printf("EVFILT_SOCK dup: unconnected PF_SYSTEM control socket reported NOTE_CONNECTED\n");
+    goto out;
+  }
+  c = socket(AF_INET, SOCK_STREAM, 0);
+  if (c < 0 || fcntl(c, F_SETFL, O_NONBLOCK)) { perror("EVFILT_SOCK dup: socket"); goto out; }
+  if (connect(c, (struct sockaddr*)&addr, sizeof addr) != 0 && errno != EINPROGRESS) {
+    perror("EVFILT_SOCK dup: connect");
+    goto out;
+  }
+  c_lo = dup(c);
+  c_hi = fcntl(c, F_DUPFD_CLOEXEC, 1050);
+  close(c);
+  c = -1;
+  if (c_lo < 0 || c_hi < 1050) { perror("EVFILT_SOCK dup: dup/F_DUPFD_CLOEXEC"); goto out; }
+  struct kevent64_s regs[2] = {
+      {.ident = (uint64_t)c_lo, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT, .fflags = connected | disconnected},
+      {.ident = (uint64_t)c_hi, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT, .fflags = connected | disconnected},
+  };
+  if (kevent64(kq, regs, 2, NULL, 0, 0, NULL) != 0) { perror("EVFILT_SOCK dup: register"); goto out; }
+  int seen = 0;
+  for (int i = 0; i < 2 && kevent64(kq, NULL, 0, &ev, 1, 0, &wait) == 1; ++i) {
+    if (ev.filter != sock_filter || !(ev.fflags & connected)) goto out;
+    if (ev.ident == (uint64_t)c_lo) seen |= 1;
+    else if (ev.ident == (uint64_t)c_hi) seen |= 2;
+  }
+  if (seen != 3) { printf("EVFILT_SOCK dup: ready %d of 3 (lo=%d hi=%d)\n", seen, c_lo, c_hi); goto out; }
+  s = accept(ls, NULL, NULL);
+  // Connected AF_UNIX SOCK_STREAM socketpair duplicated above 1024 must report connect and disconnect.
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) != 0) { perror("EVFILT_SOCK dup: socketpair"); goto out; }
+  sp_hi = fcntl(sp[0], F_DUPFD_CLOEXEC, 1050);
+  if (sp_hi < 1050) { perror("EVFILT_SOCK dup: unix F_DUPFD_CLOEXEC"); goto out; }
+  ev = (struct kevent64_s){.ident = (uint64_t)sp_hi, .filter = sock_filter,
+                           .flags = EV_ADD | EV_CLEAR | EV_DISPATCH, .fflags = connected | disconnected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &wait) != 1 || ev.filter != sock_filter || !(ev.fflags & connected)) {
+    printf("EVFILT_SOCK dup: high unix socketpair missed NOTE_CONNECTED (fd=%d)\n", sp_hi);
+    goto out;
+  }
+  ev = (struct kevent64_s){.ident = (uint64_t)sp_hi, .filter = sock_filter,
+                           .flags = EV_ADD | EV_ENABLE | EV_CLEAR | EV_DISPATCH, .fflags = disconnected};
+  if (kevent64(kq, &ev, 1, NULL, 0, 0, NULL) != 0) { perror("EVFILT_SOCK dup: unix re-arm"); goto out; }
+  close(sp[1]);
+  sp[1] = -1;
+  if (kevent64(kq, NULL, 0, &ev, 1, 0, &wait) != 1 || ev.filter != sock_filter || !(ev.fflags & disconnected)) {
+    printf("EVFILT_SOCK dup: high unix socketpair missed NOTE_DISCONNECTED (fd=%d)\n", sp_hi);
+    goto out;
+  }
+  // Release a connected socket's fileport, then reuse its private descriptor for an unconnected stream.
+  fileport_t fp = MACH_PORT_NULL;
+  if (fileport_makeport(c_lo, &fp)) { perror("EVFILT_SOCK dup: fileport connected"); goto out; }
+  mach_port_deallocate(mach_task_self(), fp);
+  u = socket(AF_INET, SOCK_STREAM, 0);
+  if (u < 0 || fileport_makeport(u, &fp)) { perror("EVFILT_SOCK dup: fileport unconnected"); goto out; }
+  u2 = fileport_makefd(fp);
+  mach_port_deallocate(mach_task_self(), fp);
+  if (u2 < 0) { perror("EVFILT_SOCK dup: fileport_makefd"); goto out; }
+  ev = (struct kevent64_s){.ident = (uint64_t)u2, .filter = sock_filter, .flags = EV_ADD | EV_ONESHOT,
+                           .fflags = connected | disconnected};
+  if (kevent64(kq, &ev, 1, &ev, 1, 0, &none) != 0) {
+    printf("EVFILT_SOCK dup: unconnected stream via reused fileport fired fflags=%#x\n", ev.fflags);
+    goto out;
+  }
+  bad = 0;
+out:
+  printf("EVFILT_SOCK through dup: %s\n", bad ? "failed" : "ok");
+  if (sp_hi >= 0) close(sp_hi);
+  if (sp[1] >= 0) close(sp[1]);
+  if (sp[0] >= 0) close(sp[0]);
+  if (u2 >= 0) close(u2);
+  if (u >= 0) close(u);
+  if (s >= 0) close(s);
+  if (c_hi >= 0) close(c_hi);
+  if (c_lo >= 0) close(c_lo);
+  if (c >= 0) close(c);
+  if (ctl >= 0) close(ctl);
+  if (ls >= 0) close(ls);
+  if (kq >= 0) close(kq);
+  return bad;
+}
+
 static int datagram(struct sockaddr* addr) {
   int fd = socket(addr->sa_family, SOCK_DGRAM, IPPROTO_UDP);
   socklen_t size = addr->sa_len;
@@ -370,6 +554,33 @@ static int datagram(struct sockaddr* addr) {
   int bad = sendto(fd, "ping", 4, 0, addr, size) != 4 || poll(&p, 1, 2000) != 1 ||
             recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr*)&from, &len) != 4 ||
             memcmp(buf, "ping", 4) || len != size || memcmp(&from, addr, len);
+  if (!bad && addr->sa_family == AF_INET) {
+    const void* bad_ptrs[] = {(const void*)0x1000, (const void*)0x7fffff000000ULL};
+    for (size_t i = 0; i < 2 && !bad; ++i) {
+      errno = 0;
+      if (recvfrom(fd, (void*)bad_ptrs[i], 4, MSG_DONTWAIT, NULL, NULL) != -1 || errno != EAGAIN) bad = 1;
+      errno = 0;
+      if (sendto(fd, bad_ptrs[i], 4, 0, addr, size) != -1 || errno != EFAULT) bad = 1;
+      // Queue a datagram first so non-blocking recvfrom reaches copyout (XNU returns EAGAIN when empty).
+      if (sendto(fd, "ping", 4, 0, addr, size) != 4 || poll(&p, 1, 2000) != 1) bad = 1;
+      errno = 0;
+      if (recvfrom(fd, (void*)bad_ptrs[i], 4, MSG_DONTWAIT, NULL, NULL) != -1 || errno != EFAULT) bad = 1;
+      // Drain the queued packet if the failed recvfrom left it (MSG_PEEK isn't needed: EFAULT may consume or leave it).
+      (void)recvfrom(fd, buf, sizeof buf, MSG_DONTWAIT, NULL, NULL);
+    }
+    if (!bad && fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+      for (size_t i = 0; i < 2 && !bad; ++i) {
+        errno = 0;
+        if (recvfrom(fd, (void*)bad_ptrs[i], 4, 0, NULL, NULL) != -1 || errno != EAGAIN) bad = 1;
+        if (sendto(fd, "ping", 4, 0, addr, size) != 4 || poll(&p, 1, 2000) != 1) bad = 1;
+        errno = 0;
+        if (recvfrom(fd, (void*)bad_ptrs[i], 4, 0, NULL, NULL) != -1 || errno != EFAULT) bad = 1;
+        (void)recvfrom(fd, buf, sizeof buf, 0, NULL, NULL);
+      }
+    } else if (!bad) {
+      bad = 1;
+    }
+  }
   printf("UDP family %u: %s\n", addr->sa_family, bad ? "failed" : "ok");
   close(fd);
   return bad;

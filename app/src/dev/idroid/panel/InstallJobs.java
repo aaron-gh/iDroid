@@ -7,14 +7,17 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 final class InstallJobs {
@@ -35,7 +38,24 @@ final class InstallJobs {
     }
 
     private static final String UUID_PATTERN = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
-    private static final int REQUEST_LENGTH = "install-".length() + 36;
+    private static final String SHARE_KEY = "(?s)install-" + UUID_PATTERN + "(-.+)?";
+    private static final int UUID_LENGTH = 36;
+    private static final int REQUEST_LENGTH = "install-".length() + UUID_LENGTH;
+
+    private static String requestUuid(String key) {
+        return key.substring("install-".length(), REQUEST_LENGTH);
+    }
+
+    private static boolean validShareKey(String key) {
+        return key != null && key.matches(SHARE_KEY)
+                && key.indexOf('/') < 0 && key.indexOf('\\') < 0 && key.indexOf('\0') < 0;
+    }
+
+    private static boolean absentOrRealDir(File dir) {
+        Path p = dir.toPath();
+        return Files.notExists(p, LinkOption.NOFOLLOW_LINKS)
+                || Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS);
+    }
 
     // Called only after the previous guest has stopped. No preview can still be active.
     void discardPreviews() {
@@ -52,7 +72,9 @@ final class InstallJobs {
     // Keep the original request outside the guest root until extraction has a durable outcome.
     // Assistant 11 sent a single install-UUID-filename file instead of a directory.
     File claimShare(String key) throws IOException {
-        if (!key.matches("(?s)install-" + UUID_PATTERN + "(-.+)?")) return null;
+        if (!validShareKey(key)) return null;
+        if (!absentOrRealDir(shares) || !absentOrRealDir(pendingShares))
+            throw new IOException("Share directory is not a real directory");
         File entry = new File(pendingShares, key);
         if (!Files.exists(entry.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             File source = new File(shares, key);
@@ -73,16 +95,26 @@ final class InstallJobs {
     }
 
     Job resumeShare(String key, File file) throws IOException {
-        String uuid = key.substring("install-".length(), REQUEST_LENGTH);
+        String uuid = requestUuid(key);
         for (Job job : list()) {
             if (!job.id.endsWith(uuid)) continue;
             if (published(job.id) || !("queued".equals(job.stage) || "unpacking".equals(job.stage)
                     || "interrupted".equals(job.stage) || "waiting".equals(job.stage))) return null;
-            deletePart(new File(inbox, job.id + ".part"));
+            discardStaging(job, new File(inbox, job.id + ".part"));
             return new Job(job.id, job.name);
         }
         return new Job(newId(UUID.fromString(uuid)), key.length() == REQUEST_LENGTH
                 ? file.getName() : key.substring(REQUEST_LENGTH + 1));
+    }
+
+    private void discardStaging(Job job, File part) throws IOException {
+        // Only .part distinguishes an unpublished waiting job from a retired one
+        // without a receipt. Keep it until the job is durably resumable.
+        if ("waiting".equals(job.stage)) {
+            clearPart(part); // Free space for the status write without losing the marker.
+            save(job, "interrupted", "");
+        }
+        deletePart(part);
     }
 
     static final class Job {
@@ -157,7 +189,8 @@ final class InstallJobs {
     static final String HELPER = "assets/share/Payload/Install.app/";
 
     static boolean bundledHelper(java.util.zip.ZipFile apk) {
-        for (String file : new String[]{"Info.plist", "Install", "PlugIns/Share.appex/Info.plist", "PlugIns/Share.appex/Share"}) {
+        for (String file : new String[]{"Info.plist", "Install", "PlugIns/Share.appex/Info.plist", "PlugIns/Share.appex/Share",
+                "PlugIns/Folder.appex/Info.plist", "PlugIns/Folder.appex/Folder"}) {
             java.util.zip.ZipEntry entry = apk.getEntry(HELPER + file);
             if (entry == null || entry.isDirectory() || entry.getSize() <= 0) return false;
         }
@@ -212,6 +245,23 @@ final class InstallJobs {
         return new File(inbox, id).isDirectory() || new File(transactions, id).isDirectory();
     }
 
+    // The Android worker may be done while the guest is still registering the bundle.
+    // Check the inbox first so a claim moving into transactions cannot slip between scans.
+    boolean guestBusy() {
+        for (File dir : new File[]{inbox, transactions}) {
+            File[] entries = dir.listFiles();
+            if (entries == null) {
+                if (dir.exists()) return true;
+                continue;
+            }
+            for (File entry : entries) {
+                String name = entry.getName();
+                if (!name.startsWith(".") && !name.endsWith(".part") && entry.isDirectory()) return true;
+            }
+        }
+        return false;
+    }
+
     List<Job> list() {
         List<Job> all = new ArrayList<>();
         String[] ids = jobs.list();
@@ -227,7 +277,7 @@ final class InstallJobs {
                 j.stage = row[2];
                 j.detail = row[3];
                 if ("waiting".equals(j.stage)) {
-                    boolean pending = new File(inbox, id + ".part").isDirectory() || published(id);
+                    boolean pending = isPartDirectory(new File(inbox, id + ".part")) || published(id);
                     String[] receipt = read(new File(results, id)).split("\n", 2);
                     if (receipt.length == 2) {
                         j.stage = receipt[0];
@@ -244,18 +294,27 @@ final class InstallJobs {
 
     // 仅由唯一解包线程在任务之间执行，禁止清理 iOS 正在安装或等待恢复的完整目录。
     void recover() throws IOException {
+        // Android can stop after publishing a job but before removing the claimed source.
+        // GuestShare will offer it again on startup. Keep the job and receipt for resumeShare.
+        String[] keys = pendingShares.list();
+        boolean canTrim = keys != null || Files.notExists(pendingShares.toPath(), LinkOption.NOFOLLOW_LINKS);
+        Set<String> claimed = new HashSet<>();
+        if (keys != null) for (String key : keys)
+            if (validShareKey(key)) claimed.add(requestUuid(key));
+
         int keep = 0;
         for (Job j : list()) {
             File part = new File(inbox, j.id + ".part");
             if ("queued".equals(j.stage) || "unpacking".equals(j.stage) ||
-                    ("waiting".equals(j.stage) && part.isDirectory())) {
+                    ("waiting".equals(j.stage) && isPartDirectory(part))) {
                 if (published(j.id)) save(j, "waiting", "");
                 else {
-                    deletePart(part);
-                    save(j, "interrupted", "");
+                    discardStaging(j, part);
+                    if (!"interrupted".equals(j.stage)) save(j, "interrupted", "");
                 }
             }
-            if (j.finished() && ++keep > 32 && !published(j.id)) {
+            if (canTrim && j.finished() && ++keep > 32 && !published(j.id)
+                    && !claimed.contains(j.id.substring(j.id.length() - UUID_LENGTH))) {
                 Files.deleteIfExists(new File(jobs, j.id).toPath());
                 Files.deleteIfExists(new File(results, j.id).toPath());
             }
@@ -267,11 +326,18 @@ final class InstallJobs {
         }
     }
 
+    private static boolean isPartDirectory(File f) {
+        return Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static void clearPart(File f) {
+        if (!isPartDirectory(f)) return;
+        File[] children = f.listFiles();
+        if (children != null) for (File ch : children) deletePart(ch);
+    }
+
     static void deletePart(File f) {
-        if (Files.isDirectory(f.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-            File[] children = f.listFiles();
-            if (children != null) for (File ch : children) deletePart(ch);
-        }
+        clearPart(f);
         f.delete();
     }
 }

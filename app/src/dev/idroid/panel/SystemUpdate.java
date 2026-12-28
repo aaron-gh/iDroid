@@ -42,7 +42,12 @@ final class SystemUpdate {
 
     /** The installed system's version and build, from its SystemVersion.plist, or null. */
     static String[] installed(Context c, Device d) {
-        File plist = new File(d.home(c), "root/System/Library/CoreServices/SystemVersion.plist");
+        return installedAt(new File(d.home(c), "root"));
+    }
+
+    /** The version and build of the system in root, from its SystemVersion.plist, or null. */
+    static String[] installedAt(File root) {
+        File plist = new File(root, "System/Library/CoreServices/SystemVersion.plist");
         if (!plist.isFile()) return null;
         try {
             String text = new String(Files.readAllBytes(plist.toPath()), StandardCharsets.UTF_8);

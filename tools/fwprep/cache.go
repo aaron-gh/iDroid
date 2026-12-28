@@ -7,10 +7,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -31,7 +35,8 @@ import (
 //     (regular: value_add + offset | high8 << 56; auth: value_add + offset, no signature);
 //   - rewrites `mrs xN, tpidrro_el0` to `mov xN, x18` in executable mappings (Linux keeps
 //     TPIDRRO_EL0 at zero; ikernel keeps the guest's thread pointer in x18, which Apple's
-//     ABI leaves to the platform);
+//     ABI leaves to the platform). Keep the original instruction sites for ikernel,
+//     which can read the current thread's TSD even when the caller uses x18;
 //   - rewrites the address-authentication instructions to their plain forms, and LDAPR to
 //     LDAR for a host without RCpc (rewriteCode);
 //   - and makes the code patches below.
@@ -46,7 +51,12 @@ const (
 )
 
 type codePatch struct {
+	padCPU      bool   // CPU overlay target verified on the pad as well as the phone
 	cpuSubcache string // when set, validate here and apply privately on the CPU only
+	cpuApp      bool   // gate on the app's Metal device, not the window server's
+	always      bool   // apply privately on iOS with or without a GPU (alwaysFile), with cpuSubcache
+	phone       bool   // only on the known phone cache, plus the known pad if alsoPad
+	alsoPad     bool   // the same target verified in padCacheUUID
 	addr        uint64
 	expect      []uint32
 	words       []uint32
@@ -58,6 +68,12 @@ func branch(from, to uint64) uint32 { return 0x14000000 | uint32(((to-from)>>2)&
 // cbz64 is `cbz xN, to` at from (to within 1 MiB).
 func cbz64(from uint64, n uint32, to uint64) uint32 {
 	return 0xB4000000 | uint32(((to-from)>>2)&0x7FFFF)<<5 | n&0x1F
+}
+
+func adrpAdd(pc uint64, r uint32, addr uint64) (uint32, uint32) {
+	d := uint32((addr >> 12) - (pc >> 12))
+	return 0x90000000 | (d&3)<<29 | ((d>>2)&0x7ffff)<<5 | r,
+		0x91000000 | uint32(addr&4095)<<10 | r<<5 | r
 }
 
 // Code patches, by unslid address (a patch already made is left; expect, where given, is
@@ -72,6 +88,13 @@ var codePatches = []codePatch{
 	// renderer() returns. (Where the GPU's host runs, ikernel undoes this at load:
 	// kernel/loader.cpp.)
 	{addr: 0x184301BB4, expect: []uint32{0xD503237F}, words: []uint32{branch(0x184301BB4, 0x1846713D8)}},
+	// QuartzCore query_displays starts a five-second retry budget before
+	// the first synchronous CASGetDisplays. At boot that call alone took
+	// 30.6 s on a Pixel 6 and returned 0xfb294002 (server not ready).
+	// chronod aborted before its first retry (#1847). Give the existing
+	// retry loop 40 s: add x21, x19, x0, lsl #3 (start + 8 * five seconds).
+	// The retry interval, success path and permanent errors stay the same.
+	{addr: 0x1843D6800, sum: "8b3b581f56412ca9ec38b6012a149fedef4e60d9e607670a29d4c888a4babdca", words: []uint32{0x8B000E75}},
 	// CAMetalContextCreate() waits 30 s for an IOAcceleratorES service: return NULL at once.
 	{addr: 0x1846BA540, words: []uint32{0xD2800000, 0xD65F03C0}},
 	// PencilKit: +[PKMetalResourceHandler sharedResourceHandlerWithDevice:] makes a handler
@@ -119,24 +142,263 @@ var codePatches = []codePatch{
 	// str x9, [x20, #8856]; nop.
 	{addr: 0x1843DA054, sum: "8714623e3f17da9f3d6fa1091a8f07e2f3e8afef6ea551aee478ea6ac0fe2ecb",
 		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
+	// WebCore PlatformCALayer::contentsFormatForLayer: request standard
+	// contents (mov w0, #1) for the software window server. With a P3 display
+	// the web process otherwise paints b3a8 and w30r tiles that the software
+	// compositor leaves blank even though links on the page work. Keep the
+	// display gamut for UIKit assets and the GPU compositor's formats.
+	{addr: 0x1A0687AC4, cpuSubcache: ".09", padCPU: true, sum: "3d086ff82ea1aca123d2ffba7a39a3b1fc80e502cc87552cc678999a2c44e7ec",
+		words: []uint32{0x52800020}},
+	// QuartzCore (24B156, software compositor): keep the P3 display gamut above for UIKit
+	// asset lookup, but avoid 16-bit half-float (RGBAh) and 10-bit XR layer backing stores
+	// and float CGImage uploads when backboardd composites in software. The software
+	// compositor decodes RGBAh per pixel in scalar C++ (~17% of backboardd CPU) and
+	// outputs to an 8-bit framebuffer anyway. GPU boots never load idroid-cpu.
+	// - -[CALayer setContentsFormat:] and -[CAContext setContentsFormat:]: map RGBAh (1)
+	//   and RGBA10XR (2) to RGBA8 (0); keep A8, Gray8, and Automatic.
+	{addr: 0x1843BA9B8, cpuSubcache: ".01", sum: "2c8870d72f1e0a0cf3d194f6fa218f26f0f9a0ae77a8a335efc7aa752e52c153",
+		words: []uint32{0x52800005}},
+	{addr: 0x1843BA9D4, cpuSubcache: ".01", sum: "147a04645f5a40bf4d5a84eebf022aa160ae1c5b325c7a1ef69493c6a130983a",
+		words: []uint32{0x52800005}},
+	{addr: 0x1846BCAD0, cpuSubcache: ".01", sum: "13aceca952f6f4e04032aff97fae374cadec753577c92bdbefabfd9faf545c24",
+		words: []uint32{0x52800014}},
+	{addr: 0x1846BCAEC, cpuSubcache: ".01", sum: "5a7693a0a597a8865b91806a3d6315e532018f70d18673d358bd13284013856f",
+		words: []uint32{0x52800014}},
+	// - CABackingStoreUpdate_ (Automatic format): select 8-bit ARGB8 (1) / opaque XRGB8 (3)
+	//   instead of RGBA16/RGBAh/RGBA10XR when wide/deep colors are drawn, while keeping
+	//   A8/Gray8/LA8 monochrome downgrades intact.
+	{addr: 0x1843BB1F0, cpuSubcache: ".01", sum: "9aced62970cf0b22c407ffc3d7d3d7cae3dc9a7f33e212cb786b86f782c2fc29",
+		words: []uint32{0x52800028, 0x52800029}},
+	{addr: 0x1843BB2DC, cpuSubcache: ".01", sum: "48b2df7daa105fb300e957e3fc7ad60dd28e690cc64f62c7eac85f95f36a4ab5",
+		words: []uint32{0x52800029}},
+	{addr: 0x1843BB2F0, cpuSubcache: ".01", sum: "c310696d87da492876d669b9837d4c6e29cdea31cd83fae21050e7500549db2c",
+		words: []uint32{0x52800028, 0x52800069}},
+	// - CA::Render image upload: reject float formats (RGBAh/RGBAf/RGBXh/RGBAf32) from the
+	//   direct-copy mask and blockset component mapper so they fall back once to
+	//   create_image_by_rendering, which takes its 8-bit ARGB8/XRGB8 path (where the
+	//   bitmap context helper already converts extended color spaces to standard RGB).
+	{addr: 0x1843B5CA4, cpuSubcache: ".01", sum: "df7b8a9d1e3939df8e4d3d042a6c0b55b2066f213c11dff5a87192d24b538a10",
+		words: []uint32{0xD293E5E8, 0xF2AFFFA8}},
+	{addr: 0x18446CD48, cpuSubcache: ".01", sum: "9c0bf977d029fcc97581d7f19e0fcce16ec55d24d4bb4905dacc55224adcb7cd",
+		words: []uint32{0x1A88C120}},
+	{addr: 0x184407E84, cpuSubcache: ".01", sum: "c77d194655edf3b9173ac47e74a520696b69bb54a0dc9f54d435d1a3eefa5983",
+		words: []uint32{0x14000014}},
+	// PosterBoard on iPhone 24B156 (#4387). In
+	// _accessQueue_configureFileSystemForNewContents:atPath:error: the temporary
+	// path's contentsURL can be nil. Passing that to
+	// pf_posterPathInstanceURLForVersionsURL:version: aborts the whole process.
+	// Take the existing directory creation failure path (error -3328, no
+	// underlying error) instead. Its cleanup releases the instance URL and
+	// directory error, so initialize both slots alongside the path and identity.
+	// Selectors and class reference from the phone cache's Objective-C metadata.
+	{addr: 0x222CE8D14, phone: true, sum: "ba7ef13376bccb3cffc875ad6f3ca93a1961eb9d58191c47644edea30b60e4fd",
+		words: []uint32{0xA90403FF}}, // stp xzr, x0, [sp, #64]
+	// Read identity.version while identity is still in x0. Save it across the
+	// contentsURL getter in x20, deferring the class load to make room for cbz.
+	{addr: 0x222CE8D5C, phone: true, sum: "6cb1199c087fd67b398df7d1a01dc09e044374d3fac276f288a05f135982fc0e",
+		words: []uint32{0xA90303FF, branch(0x222CE8D60, 0x228017650) | 0x80000000, 0xAA0003F4}},
+	{addr: 0x222CE8D74, phone: true, sum: "4016c19e20f56c5571faea667b17d63589fd470b059861d2f56b9a815c1b288f",
+		words: posterInstanceURL()},
 	// PosterBoard _imageForView: builds CARenderer options with a Metal command
 	// queue. Without a device that queue is nil and NSDictionary raises (#1343).
 	{addr: poster24B156.pc, cpuSubcache: ".36", sum: "b0231dcf2ed0a506533eed70b809c2644cbfa6f3719e1a3270c6dd7bf5f69915",
 		words: posterSnapshot(poster24B156)},
 	// _FBSSnapshot: request standard gamut (mov w2, #0 for
-	// kCASnapshotFormatWideGamut). The software window server fails to
-	// render the wide surface, leaving a transparent but cacheable image.
-	{addr: 0x1A88B49DC, cpuSubcache: ".11", sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+	// kCASnapshotFormatWideGamut), which it does not where the display has P3 (above). Neither
+	// the software window server nor the GPU's gives a wide picture: the two-plane surface
+	// ('b3a8') is left transparent, and PosterBoard keeps that as a wallpaper's preview. The
+	// framebuffer has 8 bits a colour in any case.
+	{addr: 0x1A88B49DC, phone: true, alsoPad: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
 		words: []uint32{0x52800002}},
 	// +[PUIImageOnDiskFormat defaultFormat]: use the framework's png
 	// format. The software compositor cannot display ASTC snapshots.
 	{addr: 0x1B409055C, cpuSubcache: ".13", sum: "bcd421e838a0c4da10dfe6fbc5722e0402ce81a3eac35dee0ded37210d008096",
 		words: []uint32{branch(0x1B409055C, 0x1B40E8F5C)}},
 	// PRSCodableImage: use UTTypePNG instead of UTTypeHEIC for a new bitmap.
-	// HEVC encoding fails with -12782, leaving Settings with no image to decode.
+	// HEVC encoding fails with -12782, leaving Settings with no image to decode: "Unable to
+	// Save Wallpaper" from a photo, GPU or not. Same target in the iPad's cache.
 	// adrp/add x8, UTTypePNG (0x1E0BDCCE0), before the existing load.
-	{addr: 0x1C60B3DC0, cpuSubcache: ".17", sum: "4eef8fc7e52ca4aff89ea1862559cc88a4908aee046a2c448b11deb7391ecec6",
+	{addr: 0x1C60B3DC0, cpuSubcache: ".17", always: true, padCPU: true, sum: "4eef8fc7e52ca4aff89ea1862559cc88a4908aee046a2c448b11deb7391ecec6",
 		words: []uint32{0xB00D5948, 0x91338108}},
+	// +[PFParallaxAssetResource saveImage:toURL:error:] (PhotosFormats): a poster made from a photo
+	// archives its proxy image as HEIC, and HEVC encoding fails with -12782 here: "Unable to Save
+	// Wallpaper". The function takes the HEIC type identifier from the framework's table of
+	// constants and then uses it; the two words write the page and the offset of UTTypePNG
+	// (0x1E0BDCCE0) into the same register in its place. The reader,
+	// +newImageWithContentsOfURL:error:, makes its image source without a type. Same bytes in
+	// the iPad's cache.
+	{addr: 0x1B41A920C, cpuSubcache: ".13", always: true, padCPU: true, sum: "39e9f2c633039210f1a9ed75fe9b8232433a482b26be3fbf11b42dedd3c7b2a8",
+		words: []uint32{0xF0165188, 0x91338108}},
+	// PFFigEncodeCVPixelBufferToData and ...ToURL (PhotosFormats): the layer stack's matte and
+	// background are encoded as HEIF with the 'hvc1' codec, which fails here (-12782, "Failed to
+	// write layer stack"). Take the 'jpeg' codec constant (0x1E5AEA7A0, the one
+	// PFFigJPEGDataFromImage uses) in place of 'hvc1' (0x1E5AEA800): add x8, x8, #0x7a0.
+	{addr: 0x1B41B2820, cpuSubcache: ".13", always: true, padCPU: true, sum: "1239d82441fbff8dac609ced4f401f6f5aba694f4442a062fb46c0ca8a689db0",
+		words: []uint32{0x911E8108}},
+	{addr: 0x1B41B2640, cpuSubcache: ".13", always: true, padCPU: true, sum: "1239d82441fbff8dac609ced4f401f6f5aba694f4442a062fb46c0ca8a689db0",
+		words: []uint32{0x911E8108}},
+	// AVIOKitOutputSettingsAssistantVideoEncoderCapabilities on iPhone 24B156:
+	// averageNonDroppableFrameIntervalIsSupportedByDefaultEncoderForVideoCodec:
+	// assumes any H.264 encoder supports temporal layers. The software encoder
+	// rejects AverageNonDroppableFrameRate, so AVAssetWriterInput throws on
+	// AVOutputSettingsAssistant's own 60 fps preset (#4572). Report NO here
+	// (mov w0, #0; ret) to omit that hint and keep ExpectedFrameRate intact.
+	{addr: 0x19692D6E4, phone: true, sum: "25bf99d71a3670d53ce414cec458f5dca0d00305cfa6694de97b6d7f359001e5",
+		words: []uint32{0x52800000, 0xD65F03C0}},
+	// H264SW (24B156): a non-reference B picture can repeat the preceding reference's
+	// frame_num in some streams. With gaps enabled, treating that as a full wrap fills
+	// the reference list with missing pictures and turns subsequent frames green (#2139).
+	// H.264 8.2.5.2 excludes both PrevRefFrameNum and its modular successor. For frames,
+	// branch to the field path's equality check before the common successor check
+	// (cbz w8, 0x2460E7C54). Genuine gaps still take the usual path.
+	{addr: 0x2460E7C48, cpuSubcache: ".44", always: true, sum: "9b8402508b5fcaa482a2300aacc7bbe77762bd698de8c86b7de0ea0d67b7511c",
+		words: []uint32{0x34000068}},
+	// WeatherUI: WeatherConditionBackgroundModel.canShowAnimatedBackground
+	// takes its disabled path. Weather keeps the gradient instead of submitting
+	// a VFXLoadRequest. Removal requests still reach executeRequests: after
+	// clearing pendingRequests, release the batch as for an empty queue.
+	{addr: 0x204EF2CE0, cpuSubcache: ".28", cpuApp: true, sum: "c693e1a59039b59acf290d351674b8d49d6a2a0bd8383f90ef41b2c1e19295e6",
+		words: []uint32{branch(0x204EF2CE0, 0x204EF2CF8)}},
+	{addr: 0x204EB8A9C, cpuSubcache: ".28", cpuApp: true, sum: "6d2dac4a3f443bf3f00716095fc9b3f727c4d05a7c23a3dc9fb19eed7c73f78e",
+		words: []uint32{branch(0x204EB8A9C, 0x204EB9110)}},
+	// Even with no animation, Weather calls WeatherConditionBackgroundManager
+	// pause at launch. Both play and pause force its lazy VFXScene, whose
+	// ShaderCache passes the nil default Metal device to swift_getObjectType
+	// (#1911). Use MicaBackgroundAnimation's non-VFX play. For pause, finish
+	// synchronously: call the optional completion in x21 with its Swift
+	// context (x19) in x20, then take the manager's usual return path.
+	{addr: 0x2051E8F9C, cpuSubcache: ".28", cpuApp: true, sum: "b5b2271f7ac63bb3e8bda7bd86321f8f47e1f11565615786cc0eff39933d40fb",
+		words: []uint32{branch(0x2051E8F9C, 0x2051EC290)}},
+	{addr: 0x2051E9018, cpuSubcache: ".28", cpuApp: true, sum: "a20231b72d9e2596f8afb88225d3536fefd9c5d03073462ebd9d91c488213c55",
+		words: []uint32{cbz64(0x2051E9018, 21, 0x2051E9050), 0xAA1303F4, 0xD63F02A0, branch(0x2051E9024, 0x2051E9050)}},
+	// ChronoServices IconStore: HEVC encoding fails with -12782, leaving
+	// chronod with empty temporary files to discard on every boot. Take
+	// the PNG case for both the cache URL and the ImageIO destination.
+	{addr: 0x18BFF7CAC, phone: true, sum: "149d00acb1a8ab810e3dc36ee798d2d806179a6107fb48c3524cada2f352decd",
+		words: []uint32{branch(0x18BFF7CAC, 0x18BFF7D00)}},
+	{addr: 0x18C07A738, phone: true, sum: "081d2d7226185a2c2cae462a82d5197c19ab6977f7db695a0c81d46897c05a09",
+		words: []uint32{branch(0x18C07A738, 0x18C07A774)}},
+	// SpringBoard (24B156): SBCreateSnapshotBelowWindowWithOptions puts
+	// window.screen.displayConfiguration.name in its options. If there's no
+	// name, the dictionary raises during the switcher's crossfade (#1811).
+	// Return no image, as on buffer allocation failure, rather than guessing
+	// which display to capture. The two sites are in the same subcache, so
+	// applyCodePatches checks both before changing either.
+	// Pair the stores of the first two keys and values (fp = sp + 0x3b0).
+	// Load the display name and origin X keys from the same page in x11
+	// and store them together, freeing four words after the name lookup.
+	{addr: 0x227045778, phone: true, sum: "10c5a6548d1cbed0baaabd082601433c29beefa4e181d83cc31d2b08ef050d87",
+		words: []uint32{0xA925ABA8, 0xA928DBA9, 0xF02087EB, 0xF945E16C,
+			0xF946156D, 0xF940018C, 0xF94001AD, 0xA926B7AC}},
+	// cbnz x25, continue; release the display configuration in x23,
+	// clear x23 (the result) and join the tail that releases the surface in x22.
+	{addr: 0x2270457B8, phone: true, sum: "e26ea49c68fc940479701a30b6461dce4be53b016e1445afb0df5e47c2106f55",
+		words: []uint32{0xB5000099, branch(0x2270457BC, 0x22813F3C0) | 0x80000000,
+			0xAA1F03F7, branch(0x2270457C4, 0x227045888)}},
+	// SpringBoardHome's App Library normally uses Spotlight, whose
+	// indexers are disabled in launchd.go. In _setupLibrary load the
+	// SBHIconLibraryPredicateQueryEngine class from the 24B156 ObjC
+	// class list (0x1E181BD08) to search the icon model locally.
+	{addr: 0x1C5B15168, phone: true, sum: "b0c79a243ffeb5d6ee97e482931b92dfe3b5e0f526decef9d8d7066d70e32da5",
+		words: []uint32{0xD00DE828, 0xF9468500}},
+	{addr: layeredIconPC, phone: true, sum: "cbd3a71db7e0779fa7444a14bd29b2471c807d579adf0220b5f9013ff69ca85d",
+		words: layeredIconCache()},
+	// CMCapture (24B156): cameracaptured unconditionally calls FigCapturePreloadShaders on
+	// startup, whose background block invokes PrewarmThreadSafeSBPs to dlopen Apple-ISP
+	// VideoProcessor bundles (VIS, NRF, SDOF, Disparity, SmartStyle, CMImaging) and compile
+	// thousands of unused compute pipelines through gpu-host during boot. Skip the call
+	// (nop) while keeping the rest of the block so sDeferredShaderCacheCopySemaphore and
+	// gShaderPreloadingCompleted still finish cleanly; shaders Camera2 actually uses compile
+	// lazily when Camera opens.
+	{addr: 0x1B0929CE8, phone: true, sum: "0c5825e6a2d28ff5a0950f788d54e955d6352bf5541c68fdc7a337a6100639c0",
+		words: []uint32{0xD503201F}},
+	// AirPlaySupport (24B156): AirPlay's real-time audio connection always registers with
+	// rtPTPClockServer, which makes a CM8021ASClock on its first client. That needs the
+	// kernel's IOTimeSync gPTP services, which ikernel does not have, so audio to a HomePod
+	// never starts (-16060), even with forceAirPlay2NTP (airplay.go) timing the session
+	// over NTP. Run the server on host time instead. In
+	// rtPTPClockServer_registerClientInternal, server->clock (x20 + 0x10) becomes
+	// CFRetain(CMClockGetHostTimeClock()) with no error: bl the stubs at 0x2300DDD40 and
+	// 0x2300DD6D0, str x0, [x20, #0x10], mov w0, #0, then nop over the old call and its
+	// error branch.
+	{addr: 0x229366CC8, phone: true, sum: "317b8e10c436d1fbeeac46a1cafd61454a2065094bf7358c18f8dcdd6e0f1fcc",
+		words: []uint32{branch(0x229366CC8, 0x2300DDD40) | 0x80000000, branch(0x229366CCC, 0x2300DD6D0) | 0x80000000,
+			0xF9000A80, 0x52800000, 0xD503201F, 0xD503201F}},
+	// Its snapshot (sub_229366A88) maps host time h and h + 1 s through
+	// CM8021ASClockGetClockTimeForHostTime, which gives kCMTimeInvalid for any other clock.
+	// Make both CMTimeMaximum(h, h) (the stub at 0x2300DE040, x0 = x1 = sp + 0x40): PTP time
+	// is host time at rate 1. The grandmaster outputs stay zero and equal, so its retry loop
+	// ends.
+	{addr: 0x229366B18, phone: true, sum: "91022e14e8c56f352a3a5ba7648def667b8febcce5b0d53e3f737029dabafc4e",
+		words: []uint32{0x910103E0}}, // add x0, sp, #0x40
+	{addr: 0x229366B38, phone: true, sum: "7ea2dcc43a918c6b5740cb8103c81f68b8f4d4a588f63c84371eb715408678a9",
+		words: []uint32{branch(0x229366B38, 0x2300DE040) | 0x80000000, 0x910103E0}},
+	{addr: 0x229366B5C, phone: true, sum: "27b44ae046e4fe6856c456d0d2b573ccbbb3e71ba58c0e4327f5a2fbd26ac7d3",
+		words: []uint32{branch(0x229366B5C, 0x2300DE040) | 0x80000000}},
+	// VideoProcessing (24B156): for the usages of a video stream, the screen sent to an AirPlay
+	// receiver's among them, a compression session takes HEVC to its own rate control. That
+	// needs statistics of each frame that only Apple's encoder gives and fails every frame
+	// without them (-12902). Take HEVC the way the other usages go, with the frames as the
+	// encoder makes them: the phone's hardware encoder keeps to the rate itself
+	// (guest/airplay). Without Apple's hardware neither way has another encoder.
+	{addr: 0x22C7A5298, phone: true, sum: "5a376905b758f6550042c329a2377c53b247fdc62698ea494096e2a706df4359",
+		words: []uint32{branch(0x22C7A5298, 0x22C7A5314)}},
+	// SpringBoard: apps fill a screen of a size no iPhone has (fullScreenApps).
+	{addr: fullScreenPC, phone: true, sum: "7dd1a1ecdefa542f95b57739ec0c4ff80484e6ac6420cb9f3661f1f22c81fe0f", words: fullScreenApps()},
+	// Vision (24B156): VNGenerateInstanceMaskDetector advertises only the Neural
+	// Engine for the foreground mask (#3703). Android has no ANE. Have this
+	// detector ask VNComputeDeviceUtilities for allCPUComputeDevices instead.
+	// Vision then sets up the model for the CPU, including its resize kernels.
+	// Forcing just the Espresso engine later fails during upsampling.
+	{addr: 0x1A5F10D10, phone: true, sum: "d03414dba7970e7ba2c1f5520768ee55f916496a57c2b2baeaf3aa2f2b51cbe6",
+		words: []uint32{branch(0x1A5F10D10, 0x1A5EA3D14) | 0x80000000}},
+}
+
+const fullScreenPC = 0x226A19290
+
+// -[SBApplication _classicModeFromSupportedTypes] (24B156) compares the screen's size with
+// those of the iPhones and iPads it knows, and an app whose size is not among them runs in the
+// frame of an older iPhone, with black bars around it. An Android phone's panel seldom has an
+// iPhone's size, so that was every app but the system's own.
+//
+// The method begins with a way out for an app with a launch storyboard: -1, the screen's own
+// size (_defaultClassicMode makes it 0, as for a system app). It is taken when
+// _useSupportedTypesForSplashBoard is false, which this firmware's never is. Take it on another
+// condition instead: SpringBoard has no type for the screen, and the app is an iPhone app of the
+// iOS 11 SDK or later, the first with safe areas to lay out in (type 0x40, the 375x812 screen,
+// which SpringBoard gives to just those). Nothing here names a size, so any panel will do. A
+// screen SpringBoard knows, an app without a launch storyboard, an older one and an iPad's
+// all go on to its own choice as before.
+//
+// The method has the app in x0 and x19 here. The instruction after these is mov x19, #-1.
+func fullScreenApps() []uint32 {
+	const (
+		ownChoice           = 0x226A192E8
+		usesSplashBoard     = 0x2281192D0 // the stubs of objc_msgSend
+		typeOfThisScreen    = 0x2280C7630 // _supportedTypeForClassicModeNone: 0 for a size not known
+		supportsTypeInX2    = 0x2280C7640 // _supportsApplicationType:
+		allScreenIPhoneType = 0x40
+	)
+	at := func(i uint64) uint64 { return fullScreenPC + 4*i }
+	call := func(i, to uint64) uint32 { return branch(at(i), to) | 0x80000000 }
+	return []uint32{
+		// ldr x0, [x0, #0xb0]: its SBApplicationInfo, as in -[SBApplication bundleURL]
+		0xF9405800,
+		call(1, usesSplashBoard),
+		// cbz w0
+		cbz64(at(2), 0, ownChoice) &^ 0x80000000,
+		// mov x0, x19
+		0xAA1303E0,
+		call(4, typeOfThisScreen),
+		// cbnz x0
+		cbz64(at(5), 0, ownChoice) | 0x01000000,
+		// mov x0, x19; mov w2, #0x40
+		0xAA1303E0,
+		0x52800002 | allScreenIPhoneType<<5,
+		call(8, supportsTypeInX2),
+		// cbz w0
+		cbz64(at(9), 0, ownChoice) &^ 0x80000000,
+	}
 }
 
 // What the PosterBoard patch calls, in one build's cache: the UIKit functions, the objc_msgSend
@@ -181,10 +443,7 @@ func posterSnapshot(p posterAddrs) []uint32 {
 	var w []uint32
 	pc := func() uint64 { return p.pc + 4*uint64(len(w)) }
 	emit := func(words ...uint32) { w = append(w, words...) }
-	addr := func(r uint32, a uint64) { // adrp + add
-		d := uint32((a >> 12) - (pc() >> 12))
-		emit(0x90000000|(d&3)<<29|((d>>2)&0x7ffff)<<5|r, 0x91000000|uint32(a&4095)<<10|r<<5|r)
-	}
+	addr := func(r uint32, a uint64) { emit(adrpAdd(pc(), r, a)) }
 	call := func(a uint64) {
 		if delta := int64(a - pc()); delta >= -1<<27 && delta < 1<<27 {
 			emit(branch(pc(), a) | 0x80000000)
@@ -210,6 +469,53 @@ func posterSnapshot(p posterAddrs) []uint32 {
 	return w
 }
 
+func posterInstanceURL() []uint32 {
+	const classRef = 0x268127068
+	page, _ := adrpAdd(0x222CE8D84, 8, classRef)
+	return []uint32{
+		cbz64(0x222CE8D74, 0, 0x222CE903C),
+		0xAA0003F3,                                       // x19 holds the retained URL for the release after the call
+		0xAA0003E2,                                       // x2 = contentsURL
+		0xAA1403E3,                                       // x3 = version
+		page, 0xF9400100 | ((classRef & 4095) / 8 << 10), // x0 = class
+	}
+}
+
+const layeredIconPC = 0x1C2059ED8
+
+// 24B156 ISShouldSkipCacheForIcon normally excludes all ISLayeredIcon
+// images. The calendar includes the rendered date in its cache key and
+// the clock hands are drawn separately. Keep the existing exclusions for
+// Siri and other layered icons. Class, selector and type names are from
+// the iPhone cache's Objective-C metadata and constant strings.
+func layeredIconCache() []uint32 {
+	var w []uint32
+	pc := func() uint64 { return layeredIconPC + 4*uint64(len(w)) }
+	emit := func(words ...uint32) { w = append(w, words...) }
+	call := func(a uint64) { emit(branch(pc(), a) | 0x80000000) }
+
+	emit(0xAA1303E0)                                   // x19 holds the icon
+	call(0x1C81195B0)                                  // objc_opt_class
+	emit(adrpAdd(pc(), 8, 0x1EE7F8470))                // ISLayeredIcon
+	emit(0xEB08001F)                                   // cmp x0, x8
+	emit(0x54000001 | uint32((0x1C2059F38-pc())/4)<<5) // b.ne: use cache
+	emit(0xAA1303E0)
+	emit(adrpAdd(pc(), 1, 0x1F62AE070)) // typeIdentifier
+	call(0x1C8000800)                   // objc_msgSend
+	call(0x1C81194C0)                   // objc_claimAutoreleasedReturnValue
+	emit(0xAA0003F4)                    // x20 is released by the existing tail
+	emit(cbz64(pc(), 20, 0x1C2059F40))  // no type: skip cache
+	emit(adrpAdd(pc(), 2, 0x1E6F8A180)) // com.apple.application-icon.clock.base
+	call(0x1C80023B0)                   // compare:
+	emit(cbz64(pc(), 0, 0x1C2059F2C))   // equal: skip the second comparison
+	emit(0xAA1403E0)
+	emit(adrpAdd(pc(), 2, 0x1E8640E68)) // com.apple.application-icon.calendar.base
+	call(0x1C80023B0)
+	emit(0xF100001F, 0x1A9F07F5) // cmp x0, #0; cset w21, ne
+	emit(branch(pc(), 0x1C2059F44))
+	return w
+}
+
 // The same patches for iOS 27.3 (24C69, iPhone14,7). The code at each place is the
 // 24B156 code at its new address; the words that reach other code reach it at its new
 // address too.
@@ -232,12 +538,12 @@ var codePatches24C69 = []codePatch{
 		words: []uint32{0xF9415909, 0xB27D0129, 0xF9114E89, 0xD503201F}},
 	{addr: poster24C69.pc, cpuSubcache: ".34", sum: "8883fbed31b71ad8aa91da985b7f07089b2f5c572e0268f4e7a44347f9820dc3",
 		words: posterSnapshot(poster24C69)},
-	{addr: 0x1A8D589FC, cpuSubcache: ".11", sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
+	{addr: 0x1A8D589FC, cpuSubcache: ".11", always: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
 		words: []uint32{0x52800002}},
 	{addr: 0x1B48A8718, cpuSubcache: ".13", sum: "b865a869145b38bce273490037e4eccc06f62811df827899fccdcd55ea4fe5be",
 		words: []uint32{branch(0x1B48A8718, 0x1B4904548)}},
 	// adrp/add x8, UTTypePNG (0x1E0BB8990)
-	{addr: 0x1C74D4620, cpuSubcache: ".17", sum: "be069f3183bbf4d665da31c84a473ed11642d1b8e00df7c355d520f0f4a89ec0",
+	{addr: 0x1C74D4620, cpuSubcache: ".17", always: true, sum: "be069f3183bbf4d665da31c84a473ed11642d1b8e00df7c355d520f0f4a89ec0",
 		words: []uint32{0x900CB728, 0x91264108}},
 }
 
@@ -317,6 +623,9 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 	if uint64(count)*2+24 > uint64(len(s)) {
 		return 0, fmt.Errorf("slide info page table out of range (mapping at %#x)", m.addr)
 	}
+	if pageSize == 0 {
+		return 0, fmt.Errorf("slide info page size is zero (mapping at %#x)", m.addr)
+	}
 	valueAdd := le.Uint64(s[16:])
 	fixed := 0
 	for page := uint32(0); page < count; page++ {
@@ -324,26 +633,37 @@ func applySlideV5(b []byte, m mapping) (int, error) {
 		if start == pageAttrNoRebase {
 			continue
 		}
-		loc := m.foff + uint64(page)*uint64(pageSize) + uint64(start)
+		if uint64(page) > m.size/uint64(pageSize) {
+			return fixed, fmt.Errorf("rebase page out of range (mapping at %#x)", m.addr)
+		}
+		offset := uint64(page)*uint64(pageSize) + uint64(start)
+		if offset > m.size || m.size-offset < 8 {
+			return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
+		}
+		loc := m.foff + offset
+		if loc > uint64(len(b)) || uint64(len(b))-loc < 8 {
+			return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
+		}
 		for {
-			if loc > uint64(len(b)) || uint64(len(b))-loc < 8 {
-				return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
-			}
 			raw := le.Uint64(b[loc:])
-			offset := raw & (1<<34 - 1)
+			target := raw & (1<<34 - 1)
 			next := (raw >> 52) & 0x7FF
 			var value uint64
 			if raw>>63 != 0 {
-				value = valueAdd + offset
+				value = valueAdd + target
 			} else {
-				value = (valueAdd + offset) | ((raw>>34)&0xFF)<<56
+				value = (valueAdd + target) | ((raw>>34)&0xFF)<<56
 			}
 			le.PutUint64(b[loc:], value)
 			fixed++
 			if next == 0 {
 				break
 			}
-			loc += next * 8
+			if next > (m.size-offset-8)/8 {
+				return fixed, fmt.Errorf("rebase chain out of range (mapping at %#x)", m.addr)
+			}
+			offset += next * 8
+			loc = m.foff + offset
 		}
 	}
 	return fixed, nil
@@ -368,8 +688,9 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // host. XPACD becomes a NOP too: the data pointers it strips were never signed (a canonical
 // user address has nothing where the signature would be), and dyld4 strips one in each
 // step of its loader lists (AuthenticatedValue). PACGA (a keyed hash: there is no plain
-// form), LDRAA whose offset no LDR takes and FJCVTZS are left; so is code outside the
-// cache (dyld itself, the programs).
+// form, and the key is ikernel's, drawn at each boot: ikernel rewrites a PACGA that traps
+// to a branch into a stub of its own, docs/pacga.md), LDRAA whose offset no LDR takes and
+// FJCVTZS are left; so is code outside the cache (dyld itself, the programs).
 // Two more are rewritten only for a host without PAuth (Options.NoPauth), where each is a
 // trap and ikernel does in software exactly what the plain form does; a host with PAuth
 // runs them as they are. XPACI becomes a NOP: the compiler strips a code pointer to check
@@ -383,9 +704,10 @@ func rewriteTpidrro(b []byte, m mapping) int {
 // CoreFoundation's objects): one function stores the code, another makes it again from the same
 // values and traps where it differs. How a processor computes it is its own affair, and the core
 // types of some chips do not agree on it (pacga_linux_arm64.go): a thread that went on on another
-// core found its data damaged. For such a host alone (Options.SoftPacga) it becomes a UDF, which
-// no core runs and whose number names its registers: ikernel computes the code, with a key of its
-// own, as it does where the processor has no PACGA (kernel/isa_compat.cpp).
+// core found its data damaged. Some kernels give each thread a key of its own, with the same end.
+// For such a host alone (Options.SoftPacga) it becomes a UDF, which no core runs and whose number
+// names its registers: ikernel computes the code, with a key of its own, as it does where the
+// processor has no PACGA (kernel/isa_compat.cpp).
 // Only instruction sections are looked at: the cache's executable mappings also hold
 // strings and constants, which a pattern of 19 fixed bits would match now and then.
 const (
@@ -536,14 +858,15 @@ func rewriteStubs(b []byte, m mapping) int {
 
 // rewriteCode rewrites the instruction sections of the images whose Mach-O header lies in
 // the executable mapping m (an image's __TEXT, header first, is in one mapping), and for
-// a host without PAuth the stubs of a mapping without any.
-func rewriteCode(b []byte, m mapping, o Options) int {
+// a host without PAuth the stubs of a mapping without any. Collect TPIDRRO_EL0 reads
+// on the same pass, before rewriteTpidrro makes them indistinguishable from ordinary moves.
+func rewriteCode(b []byte, m mapping, o Options, tsd *[]uint64) int {
 	n, images := 0, 0
 	end := m.foff + m.size
 	for h := m.foff; h+32 <= end; h += 0x1000 {
 		if le.Uint32(b[h:]) == machMagic64 && le.Uint32(b[h+4:]) == cpuTypeArm64 {
 			images++
-			n += rewriteImage(b, m, h, o)
+			n += rewriteImage(b, m, h, o, tsd)
 		}
 	}
 	if images == 0 && o.NoPauth {
@@ -554,7 +877,7 @@ func rewriteCode(b []byte, m mapping, o Options) int {
 
 // rewriteImage rewrites the instruction sections, as far as they lie in m, of the image whose
 // Mach-O header is at h in the file.
-func rewriteImage(b []byte, m mapping, h uint64, o Options) int {
+func rewriteImage(b []byte, m mapping, h uint64, o Options, tsd *[]uint64) int {
 	n, end := 0, m.foff+m.size
 	ncmds, cmdsEnd := le.Uint32(b[h+16:]), h+32+uint64(le.Uint32(b[h+20:]))
 	if cmdsEnd > end {
@@ -578,15 +901,22 @@ func rewriteImage(b []byte, m mapping, h uint64, o Options) int {
 		if c[1] != lcSegment64 || size < 72 {
 			continue
 		}
+		seg, sizeVM := le.Uint64(b[lc+24:]), le.Uint64(b[lc+32:])
+		executable := le.Uint32(b[lc+60:])&4 != 0
 		nsects := uint64(le.Uint32(b[lc+64:]))
 		for s := lc + 72; s+80 <= lc+size && nsects > 0; s, nsects = s+80, nsects-1 {
 			addr, ssize, flags := le.Uint64(b[s+32:]), le.Uint64(b[s+40:]), le.Uint32(b[s+64:])
-			if flags&(sectInstrPure|sectInstrSome) == 0 || addr < m.addr || addr+ssize > m.addr+m.size {
+			if flags&(sectInstrPure|sectInstrSome) == 0 || addr < m.addr || ssize > m.size || addr-m.addr > m.size-ssize {
 				continue
 			}
+			record := tsd != nil && executable && flags&sectInstrPure != 0 && addr&3 == 0 &&
+				addr >= seg && ssize <= sizeVM && addr-seg <= sizeVM-ssize
 			from := m.foff + addr - m.addr
 			for off := from; off+4 <= from+ssize; off += 4 {
 				w := le.Uint32(b[off:])
+				if record && w&mrsTpidrroMask == mrsTpidrro && w&31 != 31 {
+					*tsd = append(*tsd, (addr+off-from)<<5|uint64(w&31))
+				}
 				p := plainPauth(w)
 				if p == 0 && o.NoPauth && w&xpacdMask == xpaci {
 					p = insnNop
@@ -647,25 +977,46 @@ var watchCodePatches = []codePatch{
 	{addr: 0x1C3C03CFC, expect: []uint32{0xD503237F}, words: []uint32{0xD65F03C0}},
 }
 
-// macOS 27.2.1 (26B131, MacBookAir10,1): libsystem_malloc's xzone pointer-range reservation
+// macOS 27.2.1 (26B131, MacBookAir10,1).
+const macCacheUUID = "c208f2eb29b03d9eba5645fd90e37b16"
+const macNativeGlyphAddr = 0x18F2F57EC
+
+// libsystem_malloc's xzone pointer-range reservation
 // probes a fixed 40-bit address (0x7180000000 + 24 GiB), where 39-bit Android hosts map
 // Bionic/linker64/stack, so fixed mach_vm_map returns KERN_NO_SPACE (3). Clearing the
 // strict-abort flag lets libmalloc take its built-in fallback cleanly. Unlike
 // watchCodePatches, this patch is required with and without a GPU and is never restored.
 var macCodePatches = []codePatch{
 	{addr: 0x181E8C00C, expect: []uint32{0x39556108}, words: []uint32{0x52800008}},
+
+	// CoreUI's metric-centred symbol glyphs: use the existing native-size
+	// rasterizer for small glyphs too (mov w26, #0). The 2x bitmap is valid,
+	// but its Core Image downsample returns transparent pixels on the guest
+	// Metal path. IconServices then caches just the coloured enclosure.
+	// Choose the scale before CoreUI computes both the transform and the bounds.
+	{addr: macNativeGlyphAddr, sum: "e10ae31aa3d6786c60df39869a99d9d07b89b7a79a6041fd6940598a83edd1a0", words: []uint32{0x5280001A}},
+
+	// QuartzCore's vibrant text (CA::OGL::render_vibrant_color_matrix) loses its layer's
+	// opacity in a window drawn into a kept copy: copying the backdrop sets the current
+	// color to 1, and the function reads it only after that, so the sidebar labels of an
+	// unfocused Finder window stay bright. Read the color from the graphics state, as the
+	// caller (emit_filter) does: ldr x8, [x19, #0x2d8]; ldr d1, [x8, #0x20].
+	{addr: 0x18DEB6E6C, sum: "8827bb009e0a8b6285424166efa0775023ce98505b067fdfddf8131cb9ad65ca", words: []uint32{0xF9416E68, 0xFD401101}},
 }
 
 // The patches of the caches that have their own, by the UUID in the main file's header;
 // every other cache gets codePatches, which fail on a cache they were not made for.
 var patchesByCache = map[string][]codePatch{
-	phone24C69UUID: codePatches24C69,
+	// Apple TV and HomeView use the GPU. Only generic cache preparation applies.
+	"547d8c2fd4093c43925b559e06c4c148": nil, // HomeAccessory17,1 24V669
+	"ea61f97a47773ae1b13f1679d66c1aba": nil, // AppleTV14,1 24K312
+	phone24C69UUID:                     codePatches24C69,
 	// iPadOS 27.3 (24C69, iPad14,1): the phone's code at the phone's addresses, as with
 	// 27.2.1 (its PosterBoard and libobjc stubs differ, but the CPU-only patches are the
 	// phone's alone, cpuOverlayPatches).
-	"24394ae7cf6a324aabc8def65e144a4b": codePatches24C69,
+	pad24C69UUID:                       codePatches24C69,
 	"5d2c3c24243038ad87c8de1e45cab89c": watchCodePatches,
-	"c208f2eb29b03d9eba5645fd90e37b16": macCodePatches,
+	macCacheUUID:                       macCodePatches,
 }
 
 // Caches whose own patches are CPU-only GPU disables that ikernel restores when a GPU is
@@ -676,7 +1027,13 @@ var restoreForGPUByCache = map[string]bool{
 
 // selectCodePatches chooses the patches for the cache in dir, for the calls that follow.
 func selectCodePatches(dir string) {
-	activePatches = codePatches
+	macBluetoothAudio = 0
+	activePatches = nil // those for the iPhone's cache alone only once it is known to be that
+	for _, p := range codePatches {
+		if !p.phone {
+			activePatches = append(activePatches, p)
+		}
+	}
 	replaced.Lock()
 	replaced.uuid, replaced.words = "", map[uint64]uint32{}
 	replaced.Unlock()
@@ -690,8 +1047,23 @@ func selectCodePatches(dir string) {
 		return
 	}
 	id := fmt.Sprintf("%x", uuid)
+	if id == phoneCacheUUID {
+		activePatches = codePatches
+	} else if id == padCacheUUID {
+		for _, p := range codePatches {
+			if p.phone && p.alsoPad {
+				activePatches = append(activePatches, p)
+			}
+		}
+	}
 	if p, ok := patchesByCache[id]; ok {
 		activePatches = p
+		if id == macCacheUUID {
+			const audio = "/System/Library/PrivateFrameworks/BluetoothAudio.framework/Versions/A/BluetoothAudio"
+			if addrs, err := imageAddresses(f.Name(), []string{audio}); err == nil && len(addrs) == 1 {
+				macBluetoothAudio = addrs[0]
+			}
+		}
 		if restoreForGPUByCache[id] {
 			replaced.Lock()
 			replaced.uuid = id
@@ -814,19 +1186,22 @@ func saveRestoreFiles(dir string) error {
 	return saveAppsRestore(dir)
 }
 
-// The phone and pad have different UIKit addresses. Only the verified phone
-// caches get these words. As with the watch restore list, ikernel applies
-// them to private mappings, here only when there is no GPU.
+// The phone and pad have different UIKit addresses. Only include explicitly
+// verified targets on the pad. The overlays modify private mappings only:
+// snapshots depend on the window server, app rendering on whether the process
+// itself has Metal. Those can differ on the same boot.
 const (
 	phoneCacheUUID = "2031cc2ca338374fac86d04d7e4b2b5c" // iOS 27.2.1 (24B156)
 	phone24C69UUID = "99834770a62c3b378aa4e418cdd0ed4b" // iOS 27.3 (24C69)
+	pad24C69UUID   = "24394ae7cf6a324aabc8def65e144a4b" // iPadOS 27.3 (24C69)
+	padCacheUUID   = "a9b5c49dec3a39079f126fb734da05a1"
 )
 
-// cpuOverlayPatches are the patches whose cpuSubcache words make the CPU overlay of the
-// phone cache with this UUID, or nil.
+// cpuOverlayPatches are the patches whose cpuSubcache words make the CPU overlays of the
+// cache with this UUID, or nil.
 func cpuOverlayPatches(uuid string) []codePatch {
 	switch uuid {
-	case phoneCacheUUID:
+	case phoneCacheUUID, padCacheUUID:
 		return codePatches
 	case phone24C69UUID:
 		return codePatches24C69
@@ -835,12 +1210,17 @@ func cpuOverlayPatches(uuid string) []codePatch {
 }
 
 const cpuFile = "idroid-cpu"
+const cpuAppsFile = "idroid-cpu-apps"
+
+// For what a system needs with a GPU as well: the patches ikernel makes in each process's own
+// copy of the cache on iOS, whatever draws the window server (kernel/loader.cpp).
+const alwaysFile = "idroid-always"
 
 // Also runs on an existing install from fwprep job. Only read the
 // subcaches the overlay uses, and never rebase or modify them.
 func saveCPUOverlay(dir string) error {
-	const main = "dyld_shared_cache_arm64e"
-	f, err := os.Open(filepath.Join(dir, main))
+	main := filepath.Join(dir, "dyld_shared_cache_arm64e")
+	f, err := os.Open(main)
 	if os.IsNotExist(err) {
 		return nil
 	}
@@ -850,23 +1230,37 @@ func saveCPUOverlay(dir string) error {
 	var uuid [16]byte
 	_, err = f.ReadAt(uuid[:], 0x58)
 	f.Close()
-	if err != nil {
-		return nil
-	}
 	id := hex.EncodeToString(uuid[:])
-	patches := cpuOverlayPatches(id)
-	if patches == nil {
+	if err != nil || cpuOverlayPatches(id) == nil {
 		return nil
 	}
+	if id != padCacheUUID {
+		return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, cpuAppsFile),
+			saveCPUFile(main, dir, id, alwaysFile))
+	}
+	return errors.Join(saveCPUFile(main, dir, id, cpuFile), saveCPUFile(main, dir, id, alwaysFile))
+}
 
-	path := filepath.Join(dir, cpuFile)
+// The file a patch with cpuSubcache goes to.
+func overlayFile(p codePatch) string {
+	switch {
+	case p.always:
+		return alwaysFile
+	case p.cpuApp:
+		return cpuAppsFile
+	}
+	return cpuFile
+}
+
+func saveCPUFile(main, dir, id, name string) error {
+	path := filepath.Join(dir, name)
 	var out strings.Builder
 	fmt.Fprintf(&out, "uuid %s\n", id)
-	for _, p := range patches {
-		if p.cpuSubcache == "" {
+	for _, p := range cpuOverlayPatches(id) {
+		if p.cpuSubcache == "" || (id == padCacheUUID && !p.padCPU) || overlayFile(p) != name {
 			continue
 		}
-		if err := checkCPUCode(filepath.Join(dir, main+p.cpuSubcache), p); err != nil {
+		if err := checkCPUCode(main+p.cpuSubcache, p); err != nil {
 			// An app boot can continue after a failed job. Discard a stale overlay.
 			if e := os.Remove(path); e != nil && !os.IsNotExist(e) {
 				return e
@@ -916,6 +1310,58 @@ func checkCPUCode(path string, p codePatch) error {
 	return fmt.Errorf("%s: unexpected CPU patch target at %#x", filepath.Base(path), p.addr)
 }
 
+// In BluetoothAudio the controller-error logger returns to a branch back to
+// dispatch_time(NOW, 1s). Only change the delay on that failure path. A minute
+// still permits rediscovery, without polling every second for a pruned daemon.
+// Identify the site by the logger's diagnostic, its caller and the retry edge,
+// not by an address from a different release of macOS.
+func macHFPDelay(text []byte, base uint64) (codePatch, bool) {
+	const diagnostic = "Error getting controller info to determine HFP support\x00"
+	at := bytes.Index(text, []byte(diagnostic))
+	if at < 0 || bytes.Count(text, []byte(diagnostic)) != 1 {
+		return codePatch{}, false
+	}
+	// movz/movk x1, nanoseconds. Round the longer delay down to a multiple of 65536 ns
+	// so it too fits the original two instructions.
+	second := []uint32{0x52800001 | (1_000_000_000&65535)<<5, 0x72a00001 | (1_000_000_000>>16)<<5}
+	minute := []uint32{0xd2a00001 | ((60_000_000_000>>16)&65535)<<5, 0xf2c00001 | (60_000_000_000>>32)<<5}
+	from, to := second, minute
+	if !macDisabledDaemons["com.apple.bluetoothd"] {
+		from, to = to, from
+	}
+	word := func(i int) uint32 { return le.Uint32(text[i:]) }
+	var result codePatch
+	for i := 0; i+16 <= at; i += 4 {
+		// mov x0, #0 (DISPATCH_TIME_NOW), delay in x1, bl dispatch_time
+		if word(i) != 0xd2800000 || word(i+12)>>26 != 0x25 {
+			continue
+		}
+		a, b := word(i+4), word(i+8)
+		if !(a == from[0] && b == from[1] || a == to[0] && b == to[1]) {
+			continue
+		}
+		for j := i + 16; j+8 <= min(i+1024, at); j += 4 {
+			if word(j)>>26 != 0x25 || word(j+4) != branch(base+uint64(j+4), base+uint64(i)) {
+				continue
+			}
+			logger := j + int(int32(word(j)<<6)>>4)
+			if logger < 0 || logger+28 > at {
+				continue
+			}
+			page, add := adrpAdd(base+uint64(logger+20), 3, base+uint64(at))
+			if word(logger+20) != page || word(logger+24) != add {
+				continue
+			}
+			if result.addr != 0 {
+				return codePatch{}, false
+			}
+			result = codePatch{addr: base + uint64(i+4), expect: from, words: to}
+		}
+	}
+	return result, result.addr != 0
+}
+
+var macBluetoothAudio uint64
 var activePatches = codePatches
 
 // applyCodePatches makes the code patches in b. The patches that are not made already
@@ -934,8 +1380,18 @@ func applyCodePatches(b []byte) (int, error) {
 	}
 	var todo []located
 	done := 0
-	for i := range activePatches {
-		p := &activePatches[i]
+	patches := activePatches
+	for _, m := range maps {
+		if macBluetoothAudio == 0 || m.initp&4 == 0 || macBluetoothAudio < m.addr || macBluetoothAudio-m.addr >= m.size {
+			continue
+		}
+		start := m.foff + (macBluetoothAudio - m.addr)
+		if p, ok := macHFPDelay(b[start:min(start+65536, m.foff+m.size)], macBluetoothAudio); ok {
+			patches = append(slices.Clone(patches), p)
+		}
+	}
+	for i := range patches {
+		p := &patches[i]
 		if p.cpuSubcache != "" {
 			continue
 		}
@@ -1095,6 +1551,24 @@ func prepareCache(dir string, o Options, progress func(done, total int)) error {
 	return saveRestoreFiles(dir)
 }
 
+// One index per executable mapping, including those with no reads. Workers may
+// finish a subcache before the main file, so bind it to its own file's UUID.
+// kernel/loader.cpp reads the little-endian count, UUID, mapping address and
+// sorted (unslid PC << 5 | destination register) entries.
+func writeTSDIndex(dir string, uuid []byte, addr uint64, sites []uint64) error {
+	slices.Sort(sites)
+	sites = slices.Compact(sites)
+	buf := make([]byte, 32, 32+8*len(sites))
+	copy(buf, "TSD1")
+	le.PutUint32(buf[4:], uint32(len(sites)))
+	copy(buf[8:24], uuid)
+	le.PutUint64(buf[24:], addr)
+	for _, site := range sites {
+		buf = le.AppendUint64(buf, site)
+	}
+	return writeFileAtomic(filepath.Join(dir, fmt.Sprintf("idroid-tsd-%x", addr)), buf)
+}
+
 // The standalone cache command knows the UUID before any worker starts. During
 // install a subcache may be unpacked before the main file, so leave the small
 // UUID-dependent patch list for patchCache once all files are present.
@@ -1121,8 +1595,12 @@ func prepareCacheFile(path string, o Options, patch bool) error {
 		}
 		for _, m := range plain {
 			if m.initp&4 != 0 {
+				var sites []uint64
+				rewriteCode(b, m, o, &sites)
+				if err := writeTSDIndex(filepath.Dir(path), b[0x58:0x68], m.addr, sites); err != nil {
+					return err
+				}
 				rewriteTpidrro(b, m)
-				rewriteCode(b, m, o)
 			}
 		}
 		if patch {
@@ -1134,17 +1612,18 @@ func prepareCacheFile(path string, o Options, patch bool) error {
 
 // mapFile gives fn the file, mapped shared and writable: what fn changes is the file's.
 // Sealed read-only cache files (e.g. macOS after sealMacSystemFiles) are made temporarily
-// owner-writable and restored to their original mode once unmapped.
+// owner-writable and restored to their original mode once unmapped. A symbolic link is refused:
+// an OTA's can take a file's place before the file is mapped (otaWriter.entry).
 func mapFile(path string, fn func(b []byte) error) error {
 	var restoreMode os.FileMode
 	restore := false
-	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 	if err != nil && os.IsPermission(err) {
 		if st, serr := os.Stat(path); serr == nil && st.Mode().Perm()&0o200 == 0 {
 			if os.Chmod(path, st.Mode().Perm()|0o200) == nil {
 				restoreMode = st.Mode().Perm()
 				restore = true
-				f, err = os.OpenFile(path, os.O_RDWR, 0)
+				f, err = os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
 			}
 		}
 	}
@@ -1191,12 +1670,40 @@ func patchCache(dir string) error {
 	return saveRestoreFiles(dir)
 }
 
+// syncCache flushes the cache files in dir, before a stamp says they were changed. The changes
+// are made in mapped pages, and the stamp is flushed as it is written: a phone that restarts on
+// its own soon after would keep the stamp and lose the changes, and no later boot would make
+// them again. Replaced in tests.
+var syncCache = func(dir string) error {
+	all, err := os.ReadDir(dir) // filepath.Glob hides a failed read
+	if err != nil {
+		return err
+	}
+	for _, e := range all {
+		if !cacheFileName.MatchString(e.Name()) {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return err
+		}
+		err = f.Sync()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return fmt.Errorf("flush %s: %w", e.Name(), err)
+		}
+	}
+	return nil
+}
+
 // A root prepared by an older fwprep gets the code patches added since, before a boot
 // (`fwprep job`): the cache's files are patched in place, as `cache -patch-only` does, once for
 // each version of the list (a patch already made is left). The Data volume is not touched.
 const (
-	watchCachePatchVersion = "2\n"       // 1: the empty face gallery; 2: appsRestoreFile
-	phoneCachePatchVersion = "phone-1\n" // 1: the display's gamut (an iPad's too)
+	watchCachePatchVersion = "2\n"        // 1: the empty face gallery; 2: appsRestoreFile
+	phoneCachePatchVersion = "phone-15\n" // 1: display gamut; 2: display query retry budget (also iPad); 3: ChronoServices PNG icons; 4: snapshots' gamut; 5: also iPad; 6: SpringBoard snapshot; 7: App Library search; 8: Clock and Calendar bases; 9: skip cameracaptured ISP shader prewarm; 10: AirPlay real-time PTP clock on host time; 11: HEVC streams past the rate control that needs Apple's encoder; 12: apps fill a screen of a size no iPhone has; 13: missing poster staging URL; 14: Vision subject masks on CPU; 15: H.264 export frame rate hint
 )
 
 func refreshCachePatches(root string) error {
@@ -1226,6 +1733,9 @@ func refreshCachePatches(root string) error {
 	if err := patchCache(dir); err != nil {
 		return err
 	}
+	if err := syncCache(dir); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
 	}
@@ -1237,10 +1747,17 @@ var pacgaImages = []string{
 	"/usr/lib/libobjc.A.dylib",
 	"/usr/lib/system/libsystem_trace.dylib",
 	"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+	"/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
 	"/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+	"/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics",
 	"/System/Library/Frameworks/Foundation.framework/Foundation",
+	"/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation",
 	"/System/Library/Frameworks/JavaScriptCore.framework/JavaScriptCore",
+	"/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/JavaScriptCore",
 }
+
+// pacgaProbe is injectable for tests of jobCmd's SoftPacga refresh path.
+var pacgaProbe = pacgaByCore
 
 // An iPhone's, iPad's or watch's cache whose PACGA were left, for want of the knowledge that this
 // host's cores do not agree on it, has them rewritten before a boot (`fwprep job`): by an older
@@ -1251,12 +1768,12 @@ var pacgaImages = []string{
 const softPacgaVersion = "1\n"
 
 func refreshSoftPacga(root string, cores func() []coreCode) error {
-	if isMac(root) {
-		return nil
-	}
 	dir := ""
-	for _, rel := range []string{"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
-		"System/Library/Caches/com.apple.dyld"} {
+	for _, rel := range []string{
+		"System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld",
+		"private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld",
+		"System/Library/Caches/com.apple.dyld",
+	} {
 		d := filepath.Join(root, rel)
 		if _, err := os.Stat(filepath.Join(d, "dyld_shared_cache_arm64e")); err == nil {
 			dir = d
@@ -1299,7 +1816,7 @@ func refreshSoftPacga(root string, cores func() []coreCode) error {
 			for _, m := range plain {
 				for _, a := range at {
 					if m.initp&4 != 0 && a >= m.addr && a+32 <= m.addr+m.size {
-						rewriteImage(b, m, m.foff+a-m.addr, Options{SoftPacga: true})
+						rewriteImage(b, m, m.foff+a-m.addr, Options{SoftPacga: true}, nil)
 					}
 				}
 			}
@@ -1307,6 +1824,9 @@ func refreshSoftPacga(root string, cores func() []coreCode) error {
 		}); err != nil {
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)
 		}
+	}
+	if err := syncCache(dir); err != nil {
+		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
@@ -1344,7 +1864,171 @@ func imageAddresses(main string, names []string) ([]uint64, error) {
 	return at, err
 }
 
-const macCachePatchVersion = "mac-2\n" // mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune
+// mac-1: libmalloc fallback; mac-2: .resolve/33, umask perms, 8-bit FB, LaunchAgents prune;
+// mac-3: HW cursor (CAUseSWCursor=false); mac-4: admin group darwin; mac-5: native-size CoreUI symbols;
+// mac-6: opacity of vibrant text.
+// mac-7: back off BluetoothAudio HFP discovery.
+const macCachePatchVersion = "mac-7\n"
+
+// The index still points at the old, empty symbols after upgrading CoreUI.
+// Drop only the generated indexes before login. IconServices reuses the shared
+// image store, including all the unrelated app icons.
+const macIconIndexRetryFile = "System/Library/Caches/idroid/mac-icon-index-retry.json"
+
+type macIconIndexIdentity struct {
+	Path  string `json:"path"`
+	Dev   uint64 `json:"dev"`
+	Ino   uint64 `json:"ino"`
+	Size  int64  `json:"size"`
+	Mtime int64  `json:"mtime"`
+}
+
+func iconIndexIdentity(p string, info os.FileInfo) (macIconIndexIdentity, error) {
+	if !info.Mode().IsRegular() {
+		return macIconIndexIdentity{}, fmt.Errorf("not a regular icon index: %s", p)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return macIconIndexIdentity{}, fmt.Errorf("cannot identify icon index: %s", p)
+	}
+	return macIconIndexIdentity{Path: p, Dev: uint64(st.Dev), Ino: st.Ino,
+		Size: info.Size(), Mtime: info.ModTime().UnixNano()}, nil
+}
+
+func sameMacIconIndex(a, b macIconIndexIdentity) bool {
+	return a.Path == b.Path && a.Dev == b.Dev && a.Ino == b.Ino && a.Size == b.Size && a.Mtime == b.Mtime
+}
+
+func readMacIconIndexRetries(root *os.Root) ([]macIconIndexIdentity, error) {
+	f, err := root.Open(macIconIndexRetryFile)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var pending []macIconIndexIdentity
+	if err := json.NewDecoder(f).Decode(&pending); err != nil {
+		return nil, err
+	}
+	return pending, nil
+}
+
+func writeMacIconIndexRetries(root string, pending []macIconIndexIdentity) error {
+	path := filepath.Join(root, macIconIndexRetryFile)
+	if len(pending) == 0 {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.Marshal(pending)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(path, data)
+}
+
+func retryMacIconIndexes(root string, pending []macIconIndexIdentity) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	var remaining []macIconIndexIdentity
+	var failures []error
+	for _, expected := range pending {
+		valid, err := path.Match("private/var/folders/??/*/C/com.apple.iconservices/store.index", expected.Path)
+		if err != nil || !valid || !fs.ValidPath(expected.Path) {
+			failures = append(failures, fmt.Errorf("invalid icon index path in retry state"))
+			continue
+		}
+		info, err := r.Lstat(expected.Path)
+		if os.IsNotExist(err) || err == nil && !info.Mode().IsRegular() {
+			continue
+		}
+		if err != nil {
+			failures = append(failures, err)
+			remaining = append(remaining, expected)
+			continue
+		}
+		actual, err := iconIndexIdentity(expected.Path, info)
+		if err != nil {
+			failures = append(failures, err)
+			remaining = append(remaining, expected)
+			continue
+		}
+		// The old index was replaced or changed after the failed removal. Keep
+		// the regenerated index and forget this retry.
+		if !sameMacIconIndex(actual, expected) {
+			continue
+		}
+		if err := r.Remove(expected.Path); err != nil && !os.IsNotExist(err) {
+			failures = append(failures, err)
+			remaining = append(remaining, expected)
+		}
+	}
+	if err := writeMacIconIndexRetries(root, remaining); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
+}
+
+func refreshMacIconIndexes(root string, discover bool) (bool, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	// The retry state is how a removal that fails in one boot is tried again in a
+	// later one. If it cannot be read or written, the removal still has to happen
+	// in this boot: keeping the old stamp would send the next boot through the
+	// upgrade again, and that boot would take an index IconServices rebuilt after
+	// the patch for a stale one and delete it.
+	pending, stateErr := readMacIconIndexRetries(r)
+	byPath := make(map[string]macIconIndexIdentity, len(pending))
+	for _, item := range pending {
+		byPath[item.Path] = item
+	}
+	if discover {
+		indexes, err := fs.Glob(r.FS(), "private/var/folders/??/*/C/com.apple.iconservices/store.index")
+		if err != nil {
+			return false, err
+		}
+		for _, p := range indexes {
+			if _, exists := byPath[p]; exists {
+				continue
+			}
+			info, err := r.Lstat(p)
+			if os.IsNotExist(err) || err == nil && !info.Mode().IsRegular() {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			item, err := iconIndexIdentity(p, info)
+			if err != nil {
+				return false, err
+			}
+			byPath[p] = item
+		}
+	}
+	paths := make([]string, 0, len(byPath))
+	for p := range byPath {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	pending = pending[:0]
+	for _, p := range paths {
+		pending = append(pending, byPath[p])
+	}
+	snapshotErr := writeMacIconIndexRetries(root, pending)
+	return true, errors.Join(stateErr, snapshotErr, retryMacIconIndexes(root, pending))
+}
 
 func refreshMacCachePatches(root string) error {
 	if !isMac(root) {
@@ -1365,14 +2049,45 @@ func refreshMacCachePatches(root string) error {
 		return nil
 	}
 	stamp := filepath.Join(root, "System/Library/Caches/idroid/cache-patches.version")
-	if b, err := os.ReadFile(stamp); err == nil && string(b) == macCachePatchVersion {
+	previous, err := os.ReadFile(stamp)
+	if err == nil && string(previous) == macCachePatchVersion {
+		if _, err := refreshMacIconIndexes(root, false); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot retry macOS icon indexes: %v\n", err)
+		}
 		return nil
 	}
 	if err := patchCache(dir); err != nil {
 		return err
 	}
-	if err := repairMacOSData(root); err != nil {
+	if err := syncCache(dir); err != nil {
 		return err
+	}
+	// mac-4 already has the data repairs. The code-only upgrades after it need not
+	// rewrite preferences or rebuild the launchd directories a second time.
+	if string(previous) != "mac-4\n" && string(previous) != "mac-5\n" && string(previous) != "mac-6\n" {
+		if err := repairMacOSData(root); err != nil {
+			return err
+		}
+	}
+	switch string(previous) {
+	case "", "mac-1\n", "mac-2\n", "mac-3\n", "mac-4\n":
+		// Only invalidate on caches that received the glyph fix. A damaged
+		// icon cache must not prevent a boot or affect other users' indexes.
+		if slices.ContainsFunc(activePatches, func(p codePatch) bool { return p.addr == macNativeGlyphAddr }) {
+			ready, err := refreshMacIconIndexes(root, true)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "fwprep: cannot refresh macOS icon indexes: %v\n", err)
+			}
+			if !ready {
+				return nil // keep the old stamp so the retry state can be written next boot
+			}
+		}
+	case "mac-5\n":
+		// The indexes were invalidated by mac-5. Only retry a removal that failed then,
+		// as a boot without an upgrade does.
+		if _, err := refreshMacIconIndexes(root, false); err != nil {
+			fmt.Fprintf(os.Stderr, "fwprep: cannot retry macOS icon indexes: %v\n", err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(stamp), 0o755); err != nil {
 		return err
@@ -1387,7 +2102,12 @@ func refreshMacCachePatches(root string) error {
 var cacheFileName = regexp.MustCompile(`^dyld_shared_cache_arm64e(\.[0-9]+(\.dyld[a-z]+)?)?$`)
 
 func cloneCache(src, dir string) error {
-	all, err := filepath.Glob(filepath.Join(src, "dyld_shared_cache_arm64e*"))
+	if dir == "" {
+		return errors.New("missing cache destination directory")
+	}
+	// Match the paths filepath.Join will use for each cache file.
+	src, dir = filepath.Clean(src), filepath.Clean(dir)
+	all, err := fs.Glob(os.DirFS(src), "dyld_shared_cache_arm64e*")
 	if err != nil {
 		return err
 	}
@@ -1397,12 +2117,27 @@ func cloneCache(src, dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for _, p := range all {
-		if !cacheFileName.MatchString(filepath.Base(p)) {
+	// Check the directories before unlinking any destination. Different paths
+	// can name the same cache, including through a symlink.
+	from, err := os.Stat(src)
+	if err != nil {
+		return err
+	}
+	dest, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if os.SameFile(from, dest) {
+		return errors.New("cache -from requires a separate destination directory")
+	}
+	for _, name := range all {
+		if !cacheFileName.MatchString(name) {
 			continue
 		}
-		to := filepath.Join(dir, filepath.Base(p))
-		os.Remove(to)
+		p, to := filepath.Join(src, name), filepath.Join(dir, name)
+		if err := os.Remove(to); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		if runtime.GOOS == "darwin" && exec.Command("cp", "-c", p, to).Run() == nil {
 			continue
 		}

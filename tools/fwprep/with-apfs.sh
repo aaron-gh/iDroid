@@ -17,10 +17,16 @@ trap 'rm -rf "$tmp"' EXIT
 cp -R "$src" "$tmp/apfs"
 chmod -R u+w "$tmp/apfs"
 patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs.patch
+if [ -f go-apfs-owner.patch ]; then
+	patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs-owner.patch
+fi
+if [ -f go-apfs-meta.patch ]; then
+	patch -s -f -F 0 -d "$tmp/apfs" -p1 < go-apfs-meta.patch
+fi
 # Go records replacements in the executable even with -trimpath. Use a relative
 # path so the binary contains neither a local directory nor a random suffix.
 mkdir "$tmp/fwprep"
-cp -R go.mod go.sum *.go aea "$tmp/fwprep/"
+cp -R go.mod go.sum *.go aea lzraven "$tmp/fwprep/"
 cd "$tmp/fwprep"
 go mod edit -replace="$module=../apfs"
 go "$command" "$@"

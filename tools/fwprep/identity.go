@@ -13,14 +13,20 @@ import (
 
 // The device ikernel answers as (kernel/identity.h), where the root's firmware is not the
 // phone's: the device tree's model, board and target type, the system version of the root,
-// and the panel. A phone's root has no such file, and ikernel answers as it always has.
+// and the panel. A phone's root of the build ikernel's defaults are has no such file, and
+// ikernel answers as it always has; a phone's root of another build has one with its version.
 const identityFile = "identity"
 
 const phoneModel = "iPhone14,7"
 
+// The phone's build that ikernel answers as without an identity file (kernel/identity.h).
+const phoneDefaultBuild = "24B156"
+
 // The built-in panels, in pixels and pixels an inch, by model (Apple's published sizes).
 var panels = map[string][3]int{
-	"Watch7,1": {352, 430, 326}, "Watch7,3": {352, 430, 326}, // Series 9, 41 mm
+	"HomeAccessory17,1": {1088, 1088, 220},
+	"AppleTV14,1":       {3840, 2160, 160},
+	"Watch7,1":          {352, 430, 326}, "Watch7,3": {352, 430, 326}, // Series 9, 41 mm
 	"Watch7,2": {396, 484, 326}, "Watch7,4": {396, 484, 326}, // Series 9, 45 mm
 	"Watch7,5":       {410, 502, 338},   // Ultra 2
 	"MacBookAir10,1": {2560, 1600, 227}, // MacBook Air 13" M1
@@ -34,36 +40,58 @@ func writeIdentity(dir string, dt *dtNode) error {
 	path := filepath.Join(dir, identityFile)
 	m, _ := dt.prop("model")
 	model := cstr(m)
+	root := filepath.Join(dir, "../../../..")
 	if model == "" || model == phoneModel {
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
+		version, build := systemVersion(root)
+		if build == "" || build == phoneDefaultBuild {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			return nil
 		}
-		return nil
+		// Another build of the phone's system (iOS 27.3): its version for sysctl, the rest
+		// the phone's.
+		lines := []string{"machine=" + phoneModel, "os_version=" + version, "os_build=" + build}
+		return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
 	}
 	c, _ := dt.prop("compatible")
 	t, _ := dt.prop("target-type")
 	lines := []string{"machine=" + model, "board=" + cstr(c), "target_type=" + cstr(t)}
 	if strings.HasPrefix(model, "Watch") {
 		lines = append(lines, "hostname=Apple-Watch")
+	} else if model == "HomeAccessory17,1" {
+		lines = append(lines, "hostname=HomeView")
+	} else if strings.HasPrefix(model, "AppleTV") {
+		lines = append(lines, "hostname=Apple-TV")
 	} else if strings.HasPrefix(model, "Mac") {
 		lines = append(lines, "hostname=Mac")
 	}
 	if strings.HasPrefix(model, "iPad") {
 		lines = append(lines, "hostname=iPad")
 	}
-	var sv struct {
-		ProductVersion      string
-		ProductBuildVersion string
-	}
-	root := filepath.Join(dir, "../../../..")
-	if b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist")); err == nil {
-		if _, err := plist.Unmarshal(b, &sv); err == nil {
-			lines = append(lines, "os_version="+sv.ProductVersion, "os_build="+sv.ProductBuildVersion)
-		}
+	if version, build := systemVersion(root); build != "" {
+		lines = append(lines, "os_version="+version, "os_build="+build)
 	}
 	if p, ok := panels[model]; ok {
 		lines = append(lines, fmt.Sprintf("panel_width=%d", p[0]), fmt.Sprintf("panel_height=%d", p[1]),
 			fmt.Sprintf("panel_ppi=%d", p[2]))
 	}
 	return writeFileAtomic(path, []byte(strings.Join(lines, "\n")+"\n"))
+}
+
+// systemVersion is the version and build of the system in root, from its SystemVersion.plist,
+// or "" where it has none.
+func systemVersion(root string) (version, build string) {
+	var sv struct {
+		ProductVersion      string
+		ProductBuildVersion string
+	}
+	b, err := os.ReadFile(filepath.Join(root, "System/Library/CoreServices/SystemVersion.plist"))
+	if err != nil {
+		return "", ""
+	}
+	if _, err := plist.Unmarshal(b, &sv); err != nil {
+		return "", ""
+	}
+	return sv.ProductVersion, sv.ProductBuildVersion
 }

@@ -10,8 +10,8 @@ import java.util.Arrays;
 /** Run with app_process and the panel classes, using Android's Intent and ClipData. */
 public final class InstallShareTest {
     private static void expect(Intent intent, Uri... expected) {
-        if (!InstallActivity.files(intent).equals(Arrays.asList(expected)))
-            throw new AssertionError(intent.getAction() + " " + InstallActivity.files(intent));
+        if (!SharedFiles.files(intent).equals(Arrays.asList(expected)))
+            throw new AssertionError(intent.getAction() + " " + SharedFiles.files(intent));
     }
 
     public static void main(String[] args) {
@@ -33,6 +33,13 @@ public final class InstallShareTest {
         expect(batch, one, two);
         batch.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(two, null, one)));
         expect(batch, two, one);
+
+        // Duplicate streams would enqueue two jobs, even for a one-shot provider.
+        batch.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(two, two, one, two)));
+        expect(batch, two, one);
+        Uri other = Uri.parse("content://another/One.ipa");
+        batch.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(one, other, one)));
+        expect(batch, one, other);
 
         Intent view = new Intent(Intent.ACTION_VIEW);
         view.setClipData(clip);

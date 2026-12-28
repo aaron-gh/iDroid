@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Everett <everettjf@live.com>
+Date: Sat, 19 Dec 2026 19:39:34 -0800
+Subject: [PATCH] test: model single-sample 2D render attachments in the Metal
+ shell
+
+Render pass preparation asks for the texture type when checking for
+inverted attachments and the sample count when recording late resolves.
+The shell and queue test handles lacked both methods, so creating the
+render encoder raised before the command graph could check the alpha
+reference or the queue could check encoder lifetimes.
+
+Upstream-Status: Inappropriate [test fixtures for iDroid render pass patches]
+Signed-off-by: Everett <everettjf@live.com>
+Signed-off-by: weishu <twsxtd@gmail.com>
+---
+ guest/bundle/tests/queue_tests.mm | 2 ++
+ guest/bundle/tests/shell_tests.mm | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/guest/bundle/tests/queue_tests.mm b/guest/bundle/tests/queue_tests.mm
+index 85e32c3902b17e4f7ae6c9b7fcb56d3ed5ba4c7e..00bd09eaadb8f133f4520432837ebe2297a4741a 100644
+--- a/guest/bundle/tests/queue_tests.mm
++++ b/guest/bundle/tests/queue_tests.mm
+@@ -69,6 +69,8 @@ - (dispatch_queue_t)completionQueue;
+ @end
+ 
+ @implementation QueueTestHandle
++- (MTLTextureType)textureType { return MTLTextureType2D; }
++- (NSUInteger)sampleCount { return 1; }
+ @end
+ 
+ // A handle that answers its pixel format, as a fill from a color asks the texture's.
+diff --git a/guest/bundle/tests/shell_tests.mm b/guest/bundle/tests/shell_tests.mm
+index 8e34db8a2a9431b0416d65c6713d4e7ad8514d06..057ec8104a459e54faaf8b1325b58ac3a0f5fa95 100644
+--- a/guest/bundle/tests/shell_tests.mm
++++ b/guest/bundle/tests/shell_tests.mm
+@@ -129,6 +129,8 @@ @interface TestHandle : RgfxResource <MTLBuffer, MTLTexture, MTLRenderPipelineSt
+ 
+ @implementation TestHandle
+ - (MTLPixelFormat)pixelFormat { return MTLPixelFormatBGRA8Unorm; }
++- (MTLTextureType)textureType { return MTLTextureType2D; }
++- (NSUInteger)sampleCount { return 1; }
+ @end
+ 
+ // MTLLibrarySPI's form of newFunctionWithName:constantValues:error:, which macOS 13's Maps
