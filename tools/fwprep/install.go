@@ -20,10 +20,10 @@ import (
 // The IPSW and the members of it the app downloads, with their sizes unpacked: as in
 // FirmwareDownload.java, which changes with them (it has the device tree's packed size).
 const (
-	ipswSize       = 11638570565 // iOS 27.3 (24C69)
-	systemImage    = "141-80802-101.dmg.aea"
-	systemSize     = 8522825728
-	cryptexImage   = "141-81792-108.dmg.aea"
+	ipswSize       = 11565832408 // iOS 27.3.1 (24C101)
+	systemImage    = "141-80802-107.dmg.aea"
+	systemSize     = 8455716864
+	cryptexImage   = "141-81792-113.dmg.aea"
 	cryptexSize    = 2483027968
 	deviceTree     = "DeviceTree.d27ap.im4p"
 	deviceTreeDir  = "Firmware/all_flash/" // in the IPSW; the download keeps the base name
@@ -31,11 +31,11 @@ const (
 )
 
 // The App cryptex (Cryptex1,AppOS in the IPSW's BuildManifest): Safari's settings pane and
-// its daemons. iOS 27.3's (24C69); the iPad's IPSW of a build has the same image as the
+// its daemons. iOS 27.3.1's (24C101); the iPad's IPSW of a build has the same image as the
 // phone's.
 const (
-	appCryptexImage = "141-82350-110.dmg"
-	appCryptexSize  = 18874368
+	appCryptexImage = "141-82350-115.dmg"
+	appCryptexSize  = 16777216
 )
 
 // A device's firmware: its IPSW and the members of it install reads. A watch has no OS
@@ -67,8 +67,8 @@ var firmwares = map[string]firmwareSet{
 	"Watch7,1":  {5578255034, "141-08453-168.dmg.aea", 5033164800, "", 0, "", 0, "DeviceTree.n207sap.im4p", 39613, "", 0},
 	// MacBook Air (M1): macOS 27.2.1 (26B131).
 	macDevice: {25595954706, "141-12228-174.dmg.aea", 11274289152, "141-12293-176.dmg.aea", 2415919104, "141-12233-179.dmg", 54525952, "DeviceTree.j313ap.im4p", 43208, "", 0},
-	// iPad mini (6th generation), Wi-Fi: iPadOS 27.3 (24C69), laid out as the phone's.
-	"iPad14,1": {11279808716, "141-81552-100.dmg.aea", 8187281408, "141-80839-108.dmg.aea", 2483027968, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40080, "", 0},
+	// iPad mini (6th generation), Wi-Fi: iPadOS 27.3.1 (24C101), laid out as the phone's.
+	"iPad14,1": {11207080008, "141-81552-105.dmg.aea", 8120172544, "141-80839-113.dmg.aea", 2483027968, appCryptexImage, appCryptexSize, "DeviceTree.j310ap.im4p", 40080, "", 0},
 	// HomeView: 27.3 (24V669), laid out as the watch's.
 	"HomeAccessory17,1": {8534079936, "141-74088-081.dmg.aea", 7449083904, "", 0, "", 0, "DeviceTree.j490ap.im4p", 48817, "", 0},
 	// Apple TV 4K (3rd generation): tvOS 27.3 (24K312).

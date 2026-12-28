@@ -46,8 +46,8 @@ Apple's other systems are built on the same kernel, so iDroid runs them too: see
 
 | System | Device | Status | Download | Free storage |
 | --- | --- | --- | --- | --- |
-| **iOS 27.3** | iPhone 14 | Default, the most complete | 11 GB | 50 GB |
-| **iPadOS 27.3** | iPad mini (6th generation) | Supported | 10.5 GB | 50 GB |
+| **iOS 27.3.1** | iPhone 14 | Default, the most complete | 11 GB | 50 GB |
+| **iPadOS 27.3.1** | iPad mini (6th generation) | Supported | 10.5 GB | 50 GB |
 | **macOS 27.2.1** | MacBook Air (M1) | Experimental | 14 GB | 65 GB |
 | **watchOS 27.2** | Apple Watch Series 9 | Experimental | 5 GB | 24 GB |
 | **tvOS 27.3** ([guide](docs/tvos.md)) | Apple TV 4K | Experimental | 5 GB | 26 GB |
@@ -120,7 +120,7 @@ The in-app setup guide checks your device automatically. See
 | **Memory** | 6 GB RAM for iOS, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available. |
 | **Free storage** | 50 GB free for iOS (less when using a local IPSW file), 24 to 65 GB for [the other systems](#supported-systems) |
 | **GPU** | Android 11 or later and a supported GPU ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#gpu)). Other devices are not supported: iOS starts there only once you choose CPU rendering, which is slow. |
-| **Firmware** | iOS 27.3 for iPhone 14, or [another system's](#supported-systems), downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
+| **Firmware** | iOS 27.3.1 for iPhone 14, or [another system's](#supported-systems), downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
 
 ## Getting started
 

@@ -20,17 +20,17 @@ CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+|\*)$")
 
 DEVICES = {
     "iPhone14,7": {
-        "name": "iPhone 14 (iOS 27.3 / 24C69)",
+        "name": "iPhone 14 (iOS 27.3.1 / 24C101)",
         "url": (
             "https://updates.cdn-apple.com/2026FallFCS/"
-            "316d9049-de2d-4748-8abe-9554b3ec0dbf/"
-            "iPhone14,7_27.3_24C69_Restore.ipsw"
+            "991bb617-e029-4f55-b750-b7481b36af1e/"
+            "iPhone14,7_27.3.1_24C101_Restore.ipsw"
         ),
         "members": {
             "Firmware/all_flash/DeviceTree.d27ap.im4p": 51588,
-            "141-82350-110.dmg": 9287386,
-            "141-81792-108.dmg.aea": 2483027968,
-            "141-80802-101.dmg.aea": 8522825728,
+            "141-82350-115.dmg": 9162870,
+            "141-81792-113.dmg.aea": 2483027968,
+            "141-80802-107.dmg.aea": 8455716864,
         },
     },
     "Watch7,1": {
