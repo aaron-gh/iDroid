@@ -257,6 +257,7 @@ final class GuestQuickActions {
                     () -> PanelActions.toggleDirectTouch(activity, panel));
         }
         android.widget.ScrollView scroll = new android.widget.ScrollView(activity);
+        Ui.notAFocusStop(scroll);
         scroll.addView(box);
         dialog.setContentView(scroll);
         Window w = dialog.getWindow();

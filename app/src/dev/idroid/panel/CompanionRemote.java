@@ -52,9 +52,11 @@ final class CompanionRemote {
             send.post(() -> {
                 if (!dialog.isShowing()) return;
                 boolean connected = result == R.string.companion_on || result == R.string.companion_off;
-                dialog.setMessage(connected && usage != 0
+                CharSequence said = connected && usage != 0
                         ? dialog.getContext().getString(R.string.companion_received, dialog.getContext().getText(result))
-                        : dialog.getContext().getText(result));
+                        : dialog.getContext().getText(result);
+                dialog.setMessage(said);
+                refresh.announceForAccessibility(said);  // the answer, where focus was on a button
                 refresh.setEnabled(true);
                 send.setEnabled(connected);
             });

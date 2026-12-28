@@ -235,19 +235,21 @@ final class MacControls extends FrameLayout {
         bar.addView(trackpadBtn);
         updateTrackpadChip();
 
-        barKeyboardBtn = keyChip("⌨", v -> setKeyboardOpen(!keyboardOpen));
+        barKeyboardBtn = keyChip("⌨", R.string.access_mac_keyboard, v -> setKeyboardOpen(!keyboardOpen));
+        Ui.toggleRole(barKeyboardBtn);
         bar.addView(barKeyboardBtn);
         unicodeBtn = keyChip("文", v -> toggleUnicode());
         String unicodeLabel = context.getString(R.string.mac_unicode_input);
         unicodeBtn.setContentDescription(unicodeLabel);
         unicodeBtn.setTooltipText(unicodeLabel);
+        Ui.toggleRole(unicodeBtn);
         bar.addView(unicodeBtn);
         bar.addView(keyChip(context.getString(R.string.clip_title), v -> clipboard.run()));
 
         bar.addView(keyChip("Esc", v -> tapHid(HID_ESCAPE, false)));
         bar.addView(keyChip("Tab", v -> tapHid(HID_TAB, false)));
         bar.addView(keyChip("Caps Lock", v -> tapHid(MacKeyMap.HID_CAPS_LOCK, false)));
-        bar.addView(modifier("⇧", HID_LSHIFT, "Shift"));
+        bar.addView(modifier("⇧", HID_LSHIFT, context.getString(R.string.access_mac_shift)));
         bar.addView(modifier("⌃", HID_LCTRL, context.getString(R.string.access_mac_control)));
         bar.addView(modifier("⌥", HID_LALT, context.getString(R.string.access_mac_option)));
         bar.addView(modifier("⌘", HID_LGUI, context.getString(R.string.mac_command_key)));
@@ -263,6 +265,7 @@ final class MacControls extends FrameLayout {
         }));
         swapAltCmdBtn = keyChip("⌥↔⌘", R.string.access_mac_swap, v -> toggleSwapAltCmd());
         styleChip(swapAltCmdBtn, swapAltCmd);
+        Ui.toggleRole(swapAltCmdBtn);
         bar.addView(swapAltCmdBtn);
         bar.addView(keyChip("✕", R.string.access_mac_close, v -> closeBar()));
         barScroll.addView(bar);
@@ -347,11 +350,11 @@ final class MacControls extends FrameLayout {
         updateTrackpadChip();
         if (available) {
             if (active) {
-                externalBtn.setText(label != null && !label.isEmpty() ? label : "External");
+                externalBtn.setText(label != null && !label.isEmpty() ? label : getContext().getString(R.string.mac_external));
                 externalBtn.setTextColor(0xFFF5F5F7);
                 externalBtn.setBackground(pill(0x991C1C1E, dp(18)));
             } else {
-                externalBtn.setText("Use external");
+                externalBtn.setText(R.string.mac_use_external);
                 externalBtn.setTextColor(0xFFAEAEB2);
                 externalBtn.setBackground(pill(0x992C2C2E, dp(18)));
             }
@@ -645,7 +648,9 @@ final class MacControls extends FrameLayout {
 
     private void scheduleBlackout() {
         removeCallbacks(enterBlackout);
-        if (externalDisplayActive && !barOpen && !keyboardOpen && !phoneTouchActive && isAttachedToWindow()) {
+        // With a screen reader the controls stay: explore by touch sends no touch that brings them back.
+        if (externalDisplayActive && !barOpen && !keyboardOpen && !phoneTouchActive && isAttachedToWindow()
+                && !ScreenReader.on(getContext())) {
             postDelayed(enterBlackout, EXTERNAL_BLACKOUT_MS);
         }
     }
@@ -793,6 +798,7 @@ final class MacControls extends FrameLayout {
         TextView button = keyChip(label, v -> setModifier(usage, (TextView) v, !v.isSelected()));
         button.setContentDescription(description);
         button.setTooltipText(description);
+        Ui.toggleRole(button);  // latched until pressed again
         return button;
     }
 

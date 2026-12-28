@@ -73,4 +73,11 @@
     <string name="settings_reader_performance">屏幕阅读器性能模式</string>
     <string name="settings_reader_performance_detail">屏幕阅读器开启时，iOS 以最高 60 Hz、每点 2 像素绘制，并开启“减弱动态效果”和“降低透明度”，跳过启动动画。下次启动时生效。</string>
     <string name="access_leave">离开 iDroid</string>
+    <plurals name="access_search_results">
+        <item quantity="one">%d 个结果</item>
+        <item quantity="other">%d 个结果</item>
+    </plurals>
+    <string name="access_mac_shift">Shift</string>
+    <string name="mac_external">外部</string>
+    <string name="mac_use_external">使用外部显示器</string>
 </resources>

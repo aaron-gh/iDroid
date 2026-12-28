@@ -102,7 +102,8 @@ final class PerformanceOverlay extends TextView {
         setClickable(false);
         setLongClickable(false);
         setFocusable(false);
-        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        // A screen reader can read it where it is turned on; no live region, it changes each second.
+        setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         int horizontal = dp(10), vertical = dp(6);
         setPadding(horizontal, vertical, horizontal, vertical);
         GradientDrawable background = new GradientDrawable();

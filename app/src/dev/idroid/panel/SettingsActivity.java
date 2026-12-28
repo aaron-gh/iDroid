@@ -235,6 +235,11 @@ public final class SettingsActivity extends Activity {
             buildSearchIndex();
             filterHome(homeQuery);
         }
+        // A page opened from the main one: screen reader focus starts on its title, not on the
+        // Back button before it (revealSetting moves it on to a search result's setting later).
+        if (!resumedOnce && page != Page.MAIN)
+            title.postDelayed(() -> title.performAccessibilityAction(
+                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null), 300);
         resumedOnce = true;
     }
 
@@ -393,6 +398,7 @@ public final class SettingsActivity extends Activity {
         root.addView(bar);
 
         scroll = new ScrollView(this);
+        Ui.notAFocusStop(scroll);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(dp(16), dp(4), dp(16), dp(24));
@@ -401,6 +407,10 @@ public final class SettingsActivity extends Activity {
         focus = new Ui.FocusMemory(body);
         root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         setContentView(root);
+        // The page takes the first input focus, not the search field: with a hardware keyboard
+        // the field would take it, opening the keyboard and putting a screen reader in it.
+        body.setFocusableInTouchMode(true);
+        body.requestFocus();
 
         if (saved != null) {
             page = parsePage(saved.getString("page", Page.MAIN.name()));
@@ -489,6 +499,9 @@ public final class SettingsActivity extends Activity {
         }
         scroll.smoothScrollTo(0, Math.max(0, top - dp(16)));
         clearRevealHighlight();
+        // Screen reader focus goes to the setting found, once it is scrolled into view.
+        target.postDelayed(() -> target.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null), 900);
         revealTarget = target;
         revealRestoreBg = target.getBackground();
         final int accent = ui.accent;
@@ -570,6 +583,7 @@ public final class SettingsActivity extends Activity {
             case MAC_DESKTOP: macDesktop(); break;
         }
         focus.restore();
+        setTitle(title.getText());  // the page's name, which a screen reader says as it opens
     }
 
     // ---- the pages ----
@@ -737,15 +751,26 @@ public final class SettingsActivity extends Activity {
         for (int i = 0; i < body.getChildCount(); i++) {
             View child = body.getChildAt(i);
             if (child == homeResults || child == homeEmpty || "home_search".equals(child.getTag())) continue;
-            if (!(child instanceof LinearLayout)) continue;
+            // Group headings too (the Accessibility group's, first while a screen reader is on).
             child.setVisibility(searching ? View.GONE : View.VISIBLE);
+            if (!(child instanceof LinearLayout)) continue;
             if (!searching) {
                 LinearLayout card = (LinearLayout) child;
                 for (int j = 0; j < card.getChildCount(); j++) card.getChildAt(j).setVisibility(View.VISIBLE);
             }
         }
         homeEmpty.setVisibility(searching && resultCount == 0 ? View.VISIBLE : View.GONE);
+        // The number of results, read out once typing pauses.
+        body.removeCallbacks(announceResults);
+        if (searching) {
+            announcedResults = resultCount;
+            body.postDelayed(announceResults, 900);
+        }
     }
+
+    private int announcedResults;
+    private final Runnable announceResults = () -> body.announceForAccessibility(
+            getResources().getQuantityString(R.plurals.access_search_results, announcedResults, announcedResults));
 
     private int updateSearchResults(String q) {
         homeResults.removeAllViews();
@@ -1467,6 +1492,27 @@ public final class SettingsActivity extends Activity {
                     Page.LICENSES, R.drawable.ic_ui_info, grey);
         }
 
+        // ACCESSIBILITY: on the main page while a screen reader is on, in Navigation and input otherwise
+        if (ios) {
+            Page access = ScreenReader.on(this) ? Page.MAIN : Page.CONTROLS;
+            indexSetting(R.string.settings_voiceover,
+                    "accessibility screen reader voiceover talkback sandfly 无障碍 屏幕阅读器 旁白", access,
+                    R.drawable.ic_ui_home_controls, grey);
+            indexSetting(R.string.settings_reader_performance,
+                    "accessibility screen reader performance 无障碍 屏幕阅读器 性能", access,
+                    R.drawable.ic_ui_home_controls, grey);
+            if (Build.VERSION.SDK_INT >= 30)
+                indexSetting(R.string.settings_direct_touch,
+                        "accessibility screen reader direct touch explore 无障碍 屏幕阅读器 直接触控", access,
+                        R.drawable.ic_ui_home_controls, grey);
+            indexSetting(R.string.settings_accessibility_audio,
+                    "accessibility screen reader audio volume 无障碍 屏幕阅读器 音频 音量", access,
+                    R.drawable.ic_ui_home_controls, grey);
+            indexSetting(R.string.settings_keyboard,
+                    "accessibility screen reader hardware keyboard 无障碍 屏幕阅读器 键盘", access,
+                    R.drawable.ic_ui_home_controls, grey);
+        }
+
         // POWER
         indexSetting(R.string.settings_shutdown_all,
                 "shutdown kill stop all 关机 停止 结束进程 关闭所有实例", Page.MAIN,
@@ -1874,6 +1920,22 @@ public final class SettingsActivity extends Activity {
                                            android.widget.ProgressBar bar) {
         if (status == null) return;
         String detail = status.detail;
+        String before = String.valueOf(statusLabel.getTag());
+        statusLabel.setTag(status.phase);
+        updateBootstrapPhase(status, statusLabel, bar);
+        // A new phase is read out, not each step of its percentage.
+        if (!status.phase.equals(before)) statusLabel.announceForAccessibility(statusLabel.getText());
+        if (detail != null && !detail.isEmpty()) {
+            detailLabel.setText(detail);
+            detailLabel.setVisibility(View.VISIBLE);
+        } else {
+            detailLabel.setVisibility(View.GONE);
+        }
+    }
+
+    /** The bar and the line of updateBootstrapProgressUi, by the bootstrap's phase. */
+    private void updateBootstrapPhase(DaemonClient.BootstrapStatus status, TextView statusLabel,
+                                      android.widget.ProgressBar bar) {
         switch (status.phase) {
             case "preparing":
                 bar.setIndeterminate(true);
@@ -1924,12 +1986,6 @@ public final class SettingsActivity extends Activity {
                 break;
             default:
                 break;
-        }
-        if (detail != null && !detail.isEmpty()) {
-            detailLabel.setText(detail);
-            detailLabel.setVisibility(View.VISIBLE);
-        } else {
-            detailLabel.setVisibility(View.GONE);
         }
     }
 
@@ -2175,9 +2231,14 @@ public final class SettingsActivity extends Activity {
         android.widget.SeekBar brightness = new android.widget.SeekBar(this);
         android.widget.Switch follow = WindowBrightness.controls(this, null, brightness);
         follow.setText(null);
+        follow.setContentDescription(getString(R.string.panel_brightness_follow));
+        brightness.setContentDescription(getString(R.string.panel_brightness));
         LinearLayout brightnessBlock = new LinearLayout(this);
         brightnessBlock.setOrientation(LinearLayout.VERTICAL);
-        brightnessBlock.addView(ui.createRow(getString(R.string.panel_brightness_follow), null, follow, dp(10), dp(16), null));
+        LinearLayout followRow = ui.createRow(getString(R.string.panel_brightness_follow), null, follow, dp(10), dp(16), null);
+        // The switch says its name: the row's label is not read a second time.
+        ((LinearLayout) followRow.getChildAt(0)).getChildAt(0).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        brightnessBlock.addView(followRow);
         LinearLayout.LayoutParams bar = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         bar.leftMargin = bar.rightMargin = dp(16);
@@ -2661,6 +2722,8 @@ public final class SettingsActivity extends Activity {
             item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             item.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             item.setContentDescription(labels[i]);
+            item.setSelected(i == current);
+            Ui.radioRole(item);  // the current theme is read as checked, not only coloured
             item.setTextColor(i == current ? ui.onAccent : ui.textSecondary);
             android.graphics.drawable.RippleDrawable ripple = new android.graphics.drawable.RippleDrawable(
                     ColorStateList.valueOf(rippleColor), null,
@@ -2880,6 +2943,15 @@ public final class SettingsActivity extends Activity {
         edit.setTextColor(WHITE);
         edit.setHintTextColor(GREY);
         edit.setHint(defaultSerial);
+        // The field's name for a screen reader, with the hint, which is a value and no name.
+        final String fieldName = getString(R.string.settings_serial) + ", " + defaultSerial;
+        edit.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setHintText(fieldName);
+            }
+        });
         final int accent = ui.accent;
         final GradientDrawable fieldBg = new GradientDrawable();
         fieldBg.setColor(ThemePrefs.inputFill(this));

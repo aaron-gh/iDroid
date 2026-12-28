@@ -126,7 +126,7 @@ final class NetworkCheck {
             if (dialog == null || !dialog.isShowing()) continue;
             Activity a = dialog.getOwnerActivity();
             if (a == null || a.isDestroyed() || a.isFinishing()) continue;
-            dialog.setMessage(message);
+            dialog.announceMessage(message);
             selectable(dialog);
             shown = true;
         }

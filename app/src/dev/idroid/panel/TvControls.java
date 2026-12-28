@@ -138,7 +138,8 @@ final class TvControls extends FrameLayout {
 
     private void schedule() {
         removeCallbacks(darken);
-        if (active && !touching) postDelayed(darken, DARK_AFTER_MS);
+        // With a screen reader the keys stay: explore by touch sends no touch that brings them back.
+        if (active && !touching && !ScreenReader.on(getContext())) postDelayed(darken, DARK_AFTER_MS);
     }
 
     private void setDark(boolean on) {

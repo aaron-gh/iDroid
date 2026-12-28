@@ -1503,6 +1503,7 @@ final class PanelView extends SurfaceView implements SurfaceHolder.Callback, Pan
             setVisibility(INVISIBLE);
             setContentDescription(context.getString(zoomAction(true)));
             setOnClickListener(v -> setZoomTakes(!zoomTakes));
+            Ui.buttonRole(this);
         }
 
         @Override

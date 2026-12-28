@@ -71,13 +71,13 @@ final class AndroidFolder {
             try (Cursor c = a.getContentResolver().query(root, new String[]{Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
                 if (c != null && c.moveToFirst()) {
                     String message = a.getString(R.string.folder_selected, c.getString(0));
-                    a.runOnUiThread(() -> shown.setMessage(message));
+                    a.runOnUiThread(() -> shown.announceMessage(message));
                     return;
                 }
             } catch (SecurityException | IllegalArgumentException e) {
                 Log.i("iDroid", "Shared folder unavailable");
             }
-            a.runOnUiThread(() -> shown.setMessage(a.getString(R.string.folder_failed)));
+            a.runOnUiThread(() -> shown.announceMessage(a.getString(R.string.folder_failed)));
         }, "Shared folder name").start();
     }
 

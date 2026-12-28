@@ -85,4 +85,11 @@
     <string name="settings_reader_performance">Screen reader performance mode</string>
     <string name="settings_reader_performance_detail">While a screen reader is on, iOS draws at up to 60 Hz and 2 pixels per point, with Reduce Motion and Reduce Transparency, and the start animation is skipped. Applies at the next boot.</string>
     <string name="access_leave">Leave iDroid</string>
+    <plurals name="access_search_results">
+        <item quantity="one">%d result</item>
+        <item quantity="other">%d results</item>
+    </plurals>
+    <string name="access_mac_shift">Shift</string>
+    <string name="mac_external">External</string>
+    <string name="mac_use_external">Use external</string>
 </resources>

@@ -73,4 +73,11 @@
     <string name="settings_reader_performance">スクリーンリーダーのパフォーマンスモード</string>
     <string name="settings_reader_performance_detail">スクリーンリーダーがオンのとき、iOS は最大 60 Hz、1 ポイントあたり 2 ピクセルで描画し、「視差効果を減らす」と「透明度を下げる」をオンにし、起動アニメーションを省略します。次回の起動時に適用されます。</string>
     <string name="access_leave">iDroid を終了</string>
+    <plurals name="access_search_results">
+        <item quantity="one">%d 件</item>
+        <item quantity="other">%d 件</item>
+    </plurals>
+    <string name="access_mac_shift">Shift</string>
+    <string name="mac_external">外部</string>
+    <string name="mac_use_external">外部ディスプレイを使用</string>
 </resources>

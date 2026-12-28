@@ -101,6 +101,7 @@ public final class SetupActivity extends Activity {
         Ui.heading(title);
 
         scroll = new ScrollView(this);
+        Ui.notAFocusStop(scroll);
         body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(body);
@@ -220,6 +221,12 @@ public final class SetupActivity extends Activity {
     private void go(Step s) {
         step = s;
         focus.clear();
+        // The button that led here keeps no focus, which the screen reader would give back to
+        // it in place of the new step's title.
+        next.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS, null);
+        back.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS, null);
         render();
         scroll.scrollTo(0, 0);
         // Screen reader focus moves to the new step's title, read with "Step n of m".
@@ -381,9 +388,11 @@ public final class SetupActivity extends Activity {
         mark.setTextColor(GREEN);
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);  // the row says it is chosen
         row.addView(mark);
         row.setContentDescription(name.getText() + ", " + detail.getText());
         row.setSelected(chosen);
+        Ui.radioRole(row);
         if (!chosen && !switching) row.setOnClickListener(v -> choose(d));
         if (switching) row.setAlpha(0.5f);
         body.addView(row, wrap(dp(8)));
@@ -554,6 +563,7 @@ public final class SetupActivity extends Activity {
         link.setAlpha(0.7f);
         link.setPadding(0, dp(32), 0, dp(16));  // apart from what is above, and tall enough to touch
         link.setOnClickListener(v -> chooseCpu());
+        Ui.buttonRole(link);
     }
 
     /**
@@ -1072,9 +1082,9 @@ public final class SetupActivity extends Activity {
         }
         item(R.string.settings_voiceover, getString(ScreenReader.prefs(this).getBoolean(ScreenReader.VOICEOVER, true)
                 ? R.string.access_step_voiceover_on : R.string.access_step_voiceover_off), GREEN);
-        item(R.string.nav_title, getString(R.string.access_step_actions), BLUE);
+        item(R.string.nav_title, getString(R.string.access_step_actions), BLUE, Ui.Verdict.INFO);
         if (getResources().getConfiguration().keyboard != android.content.res.Configuration.KEYBOARD_NOKEYS)
-            item(R.string.settings_keyboard, getString(R.string.access_step_keyboard), BLUE);
+            item(R.string.settings_keyboard, getString(R.string.access_step_keyboard), BLUE, Ui.Verdict.INFO);
     }
 
     private void firstBoot() {

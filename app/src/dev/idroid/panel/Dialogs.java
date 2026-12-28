@@ -184,6 +184,9 @@ final class Dialogs {
             titleView.setGravity(Gravity.START);
             titleView.setVisibility(b.title == null || b.title.length() == 0 ? View.GONE : View.VISIBLE);
             titleView.setPadding(dp(4), dp(2), dp(4), dp(12));
+            Ui.heading(titleView);
+            // The window's name, which a screen reader says as the dialog opens.
+            if (b.title != null && b.title.length() > 0) getWindow().setTitle(b.title);
             content.addView(titleView, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -240,6 +243,7 @@ final class Dialogs {
 
             hasButtonBar = count > 0;
             bodyScroll = new MaxHeightScrollView(context, 0);
+            Ui.notAFocusStop(bodyScroll);
             bodyScroll.setVerticalScrollBarEnabled(false);
             bodyScroll.addView(body, new FrameLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -317,8 +321,8 @@ final class Dialogs {
             button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
             button.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             button.setMinHeight(0);
-            button.setMinimumHeight(dp(40));
-            button.setMinimumWidth(0);
+            button.setMinimumHeight(dp(48));
+            button.setMinimumWidth(dp(48));
             button.setPadding(dp(16), dp(8), dp(16), dp(8));
             button.setGravity(Gravity.CENTER);
             button.setStateListAnimator(null);
@@ -395,6 +399,7 @@ final class Dialogs {
         }
 
         public void setTitle(CharSequence value) {
+            if (value != null && value.length() > 0) getWindow().setTitle(value);
             titleView.setText(value == null ? "" : value);
             titleView.setVisibility(value == null || value.length() == 0 ? View.GONE : View.VISIBLE);
             updateBodyLimit();
@@ -403,6 +408,12 @@ final class Dialogs {
         void setMessage(CharSequence value) {
             messageView.setText(value == null ? "" : value);
             messageView.setVisibility(value == null || value.length() == 0 ? View.GONE : View.VISIBLE);
+        }
+
+        /** setMessage, and the message read out: a result the dialog waited for. */
+        void announceMessage(CharSequence value) {
+            setMessage(value);
+            if (value != null && value.length() > 0) messageView.announceForAccessibility(value);
         }
 
         private android.graphics.drawable.Drawable buttonBackground(int color) {

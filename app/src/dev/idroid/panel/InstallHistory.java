@@ -77,6 +77,7 @@ final class InstallHistory {
         Ui.heading(title);
         card.addView(progress, -1, dp(12));
         ScrollView scroll = new ScrollView(activity);
+        Ui.notAFocusStop(scroll);
         scroll.addView(rows, -1, -2);
         card.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
         label(card, activity.getString(R.string.ipa_note), 12, ui.textSecondary);
@@ -86,7 +87,8 @@ final class InstallHistory {
         actions.setPadding(0, dp(4), 0, dp(4));
         TextView close = label(actions, activity.getString(android.R.string.ok), 14, ui.accent);
         close.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
-        close.setMinHeight(dp(40));
+        close.setMinHeight(dp(48));
+        close.setMinWidth(dp(48));
         close.setGravity(Gravity.CENTER);
         close.setPadding(dp(14), 0, dp(14), 0);
         android.util.TypedValue outValue = new android.util.TypedValue();
@@ -97,6 +99,7 @@ final class InstallHistory {
         Ui.buttonRole(close);
         dialog.setContentView(card);
         Window w = dialog.getWindow();
+        w.setTitle(activity.getString(R.string.ipa_history));  // said as the dialog opens
         w.setBackgroundDrawable(ui.sheet(dp(28)));
         if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(dp(20));
         ScheduledThreadPoolExecutor timer = new ScheduledThreadPoolExecutor(1);

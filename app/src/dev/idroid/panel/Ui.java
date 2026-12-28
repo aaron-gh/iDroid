@@ -337,6 +337,7 @@ final class Ui {
         if (click != null) {
             r.setBackground(ripple());
             r.setOnClickListener(click);
+            buttonRole(r);  // read as a button (switchRow gives its own role)
         }
         LinearLayout texts = new LinearLayout(a);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -417,8 +418,9 @@ final class Ui {
         mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         mark.setTypeface(Typeface.DEFAULT_BOLD);
         mark.setMinWidth(dp(28));
-        mark.setContentDescription(a.getString(color == ok ? R.string.access_check_ok : color == error
-                ? R.string.access_check_error : color == info ? R.string.access_check_info : R.string.access_check_warn));
+        mark.setContentDescription(a.getString(verdict == Verdict.OK ? R.string.access_check_ok
+                : verdict == Verdict.ERROR ? R.string.access_check_error
+                : verdict == Verdict.INFO ? R.string.access_check_info : R.string.access_check_warn));
         row.addView(mark);
         if (android.os.Build.VERSION.SDK_INT >= 28) row.setScreenReaderFocusable(true);  // one line, read as one
         LinearLayout words = new LinearLayout(a);
@@ -495,6 +497,59 @@ final class Ui {
     // ---- accessibility ----
 
     /** Marks a view as a heading for screen readers (Android 9 and later). */
+    /**
+     * A scrolling container whose paragraphs and rows are each a stop for a screen reader. A
+     * screen reader takes each direct child of a scrolling container for an item of a list:
+     * the single column a ScrollView holds would be one item, read as one long text. The
+     * column is left out of the screen reader's tree (its children are not), and the container
+     * is no stop of its own; it stays in the tree, for the scrolling that brings the next stop
+     * into view.
+     */
+    static void notAFocusStop(ViewGroup scroll) {
+        scroll.setFocusable(false);
+        scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        scroll.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            @Override public void onChildViewAdded(View parent, View child) {
+                child.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            }
+            @Override public void onChildViewRemoved(View parent, View child) { }
+        });
+    }
+
+    /**
+     * A row that is one of a set of choices: a screen reader reads it as a radio button,
+     * checked while it is selected, also when it takes no click (the current choice).
+     */
+    static void radioRole(View row) {
+        if (android.os.Build.VERSION.SDK_INT >= 28) row.setScreenReaderFocusable(true);
+        row.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.RadioButton.class.getName());
+                info.setCheckable(true);
+                info.setChecked(host.isSelected());
+                info.setSelected(false);  // said as checked, not also as selected
+            }
+        });
+    }
+
+    /**
+     * A button that stays on or off (a latched key, a mode): a screen reader reads it as a
+     * toggle button, checked while it is selected.
+     */
+    static void toggleRole(View v) {
+        v.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+            @Override
+            public void onInitializeAccessibilityNodeInfo(View host, android.view.accessibility.AccessibilityNodeInfo info) {
+                super.onInitializeAccessibilityNodeInfo(host, info);
+                info.setClassName(android.widget.ToggleButton.class.getName());
+                info.setCheckable(true);
+                info.setChecked(host.isSelected());
+            }
+        });
+    }
+
     static void heading(View v) {
         if (android.os.Build.VERSION.SDK_INT >= 28) v.setAccessibilityHeading(true);
     }
@@ -715,10 +770,13 @@ final class Ui {
             head.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             head.setGravity(Gravity.START);
             head.setPadding(dp(24), 0, dp(24), dp(12));
+            heading(head);
+            dialog.getWindow().setTitle(title);  // said as the dialog opens
             cardBox.addView(head);
         }
 
         ScrollView choices = new ScrollView(a);
+        notAFocusStop(choices);
         choices.setVerticalScrollBarEnabled(false);
         LinearLayout list = new LinearLayout(a);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -741,6 +799,7 @@ final class Ui {
                 new int[] {accent, textSecondary}
         );
 
+        final View[] checkedRow = new View[1];  // where screen reader focus starts
         for (int i = 0; i < labels.length; i++) {
             final int which = i;
             boolean selected = i == checked;
@@ -762,9 +821,11 @@ final class Ui {
                     info.setClassName(android.widget.RadioButton.class.getName());
                     info.setCheckable(true);
                     info.setChecked(host.isSelected());
+                    info.setSelected(false);  // said as checked, not also as selected
                     info.setClickable(true);
                 }
             });
+            if (selected) checkedRow[0] = row;
 
             android.widget.RadioButton radio = new android.widget.RadioButton(a);
             radio.setChecked(selected);
@@ -806,6 +867,7 @@ final class Ui {
         cancel.setBackground(ripple());
         cancel.setStateListAnimator(null);
         cancel.setPadding(dp(16), dp(8), dp(16), dp(8));
+        cancel.setMinHeight(dp(48));
         cancel.setOnClickListener(v -> dialog.dismiss());
         footerBar.addView(cancel);
         cardBox.addView(footerBar);
@@ -830,6 +892,10 @@ final class Ui {
             w.setAttributes(lp);
         }
         dialog.show();
+        // Screen reader focus starts on the current choice, not on Cancel.
+        View start = checkedRow[0];
+        if (start != null) start.postDelayed(() -> start.performAccessibilityAction(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null), 300);
         return dialog;
     }
 

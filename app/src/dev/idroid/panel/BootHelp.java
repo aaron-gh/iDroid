@@ -59,6 +59,7 @@ final class BootHelp {
         shown = boot;
         String title = activity.getString(stage(waiting), (now - boot.start) / 1000);
         button.setText(activity.getString(R.string.boot_help, title));
+        if (button.getVisibility() != View.VISIBLE) button.announceForAccessibility(button.getText());  // once, as it appears
         button.setVisibility(View.VISIBLE);
         if (dialog != null && dialog.isShowing() && !confirming) {
             dialog.setTitle(title);
