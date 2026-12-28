@@ -206,8 +206,10 @@ host scripts. To add a new patch to the shared cache:
    `root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld`.
 
 The patches name addresses of one build's cache: `codePatches` iOS 27.2.1's (24B156),
-`codePatches24C69` iOS 27.3's, chosen by the cache's UUID (`patchesByCache`); a new patch goes
-into each list. ikernel's address tables in `kernel/loader.cpp` have one entry per build too.
+`codePatches27_3` those of iOS 27.3 and 27.3.1 (24C69 and 24C101, whose caches have the same
+addresses), chosen by the cache's UUID (`knownCaches`, which also says whether it is an iPad's);
+a new patch goes into each list. ikernel's address tables in `kernel/loader.cpp` and
+`kernel/avc.h` have one entry per build too.
 For a new iOS build, extract both builds' caches (`fwprep extract CRYPTEX.dmg.aea DIR
 /System/Library/Caches/com.apple.dyld`) and find each address in the new one:
 
@@ -221,6 +223,22 @@ around it calls; constants by value; stubs by selector or callee, within a branc
 the new patch. Words a patch computes from addresses (branches, ADRP pairs) are made again
 from the new ones, and each `sum` is the new build's. Also check the IOMobileFramebuffer swap
 state layout read in `kernel/iokit.cpp` (SwapEnd): it grew in 27.3.
+
+`fw/port_patches.py` does this for a whole list. Dump the lists as JSON
+(`DUMP_PATCHES=FILE go test -run DumpPatches` in `tools/fwprep`), then:
+
+```sh
+uv run fw/port_patches.py OLD_CACHE NEW_CACHE FILE 24B156 > ported.txt
+```
+
+For each patch it prints the new entry as Go, and notes how each address was found: branch
+targets by stub, export, place in the moved code or instructions; ADRP pairs by the code
+around the patch, a symbol, the uniqued selector, a class list or reference slot, or other
+code of the image that makes the same address; the file of the cache a CPU-only patch is in.
+Lines marked `CHECK` need a look: a word it could not port, or code around the patch that
+differs between the builds (compare the two by disassembly; immediates such as structure
+offsets are copied as they are). Then apply the new list to a copy of the new cache with
+`fwprep cache -patch-only`, which checks every `sum` and `expect`.
 
 ## Profiling helpers
 

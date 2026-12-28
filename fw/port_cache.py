@@ -54,7 +54,7 @@ class Cache:
     """A shared cache's files, mappings, images and their exports."""
 
     def __init__(self, d):
-        self.files, self.maps, main = [], [], None
+        self.files, self.maps, self.names, main = [], [], [], None
         for p in sorted(Path(d).glob("dyld_shared_cache_arm64e*")):
             if p.suffix in (".map", ".atlas") or ".symbols" in p.name:
                 continue
@@ -67,6 +67,7 @@ class Cache:
                 a, s, fo = struct.unpack_from("<QQQ", b, off + k * 32)
                 self.maps.append((a, s, fo, len(self.files)))
             self.files.append(b)
+            self.names.append(p.name)
             if p.name == "dyld_shared_cache_arm64e":
                 main = b
         if main is None:
@@ -95,6 +96,14 @@ class Cache:
             return None
         n = min(n, ma + s - a)
         return self.files[fi][fo + a - ma:fo + a - ma + n]
+
+    def subcache(self, a):
+        """The suffix of the file of the cache that holds a (".36"; "" for the main file)."""
+        i = bisect.bisect_right(self.starts, a) - 1
+        if i < 0 or a >= self.maps[i][0] + self.maps[i][1]:
+            return None
+        name = self.names[self.maps[i][3]]
+        return name[len("dyld_shared_cache_arm64e"):]
 
     def words(self, a, n):
         b = self.read(a, 4 * n)
