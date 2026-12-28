@@ -510,6 +510,9 @@ func layeredIconCache() []uint32 {
 // (#4387) are not here: 27.3 checks the contents URL itself and goes on without it.
 // The flags are codePatches' and mean the same: an iPad's cache of these builds gets the
 // patches for the pad as with 27.2.1 (knownCaches).
+// Where a call can go through one of several stubs or copies of a function, the words are those
+// of this list's first version (24C69's, December 2026), so that a cache it patched is taken
+// for patched.
 var codePatches27_3 = []codePatch{
 	// codePatches' 0x184301BB4
 	{addr: 0x18433CDC4, expect: []uint32{0xD503237F},
@@ -528,7 +531,7 @@ var codePatches27_3 = []codePatch{
 		words: []uint32{0xAA1503E0, 0xAA1403E1, 0x94029951, 0x1400000B}},
 	// codePatches' 0x1BFA6F470
 	{addr: 0x1C0B14120, sum: "75e60decce9b02cf5477f36eab08c8eeb6a93272ed691de0503035b5bf2801d7",
-		words: []uint32{0xD0105C68, 0xF9404D00, 0x97D7876A, 0xAA1303E2, 0x97D5BE9C, 0x17FFFFF2}},
+		words: []uint32{0xD0105C68, 0xF9404D00, 0x95D8EC26, 0xAA1303E2, 0x97D5BE9C, 0x17FFFFF2}},
 	// codePatches' 0x1A59AD2A8
 	{addr: 0x1A5DD7D6C, sum: "4c0d54625dce1aea8415f5130841cfedf77f40b634e83484e881b3f891b9c434",
 		words: []uint32{0x948AD11D}},
@@ -575,7 +578,7 @@ var codePatches27_3 = []codePatch{
 	{addr: 0x21F7971A0, cpuSubcache: ".34", sum: "8883fbed31b71ad8aa91da985b7f07089b2f5c572e0268f4e7a44347f9820dc3",
 		words: []uint32{0x1E681920, 0x1E681941, 0x1E604102, 0x52800000, 0x90B29CD0, 0x91062210, 0xD63F0200,
 			0xF0B28530, 0x91153210, 0xD63F0200, 0xAA0003F3, 0xAA1803E0, 0x9421AA5C, 0xAA1303E2,
-			0x90EB5EC1, 0x91074021, 0x9621A588, 0x90B29CD0, 0x91064210, 0xD63F0200, 0x9425A81C,
+			0x90EB5EC1, 0x91074021, 0x9421A588, 0x90B29CD0, 0x91064210, 0xD63F0200, 0x9425A81C,
 			0xAA0003FC, 0xB0B29010, 0x910DB210, 0xD63F0200, 0x94257E67, 0x14000077}},
 	// codePatches' 0x1A88B49DC
 	{addr: 0x1A8D589FC, phone: true, alsoPad: true, sum: "1e30ca8f9b771c2ac76d416391fe1abe6face628dbea9e76339411707d7e1252",
